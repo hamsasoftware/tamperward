@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -336,7 +336,7 @@ describe('release artifact lifecycle (#804)', () => {
     expect(() => publishArtifact(cwd, receiptPath, { expectedCommit: commit, expectedVersion: '1.0.1', repository: 'another/repository', run })).toThrow(/reviewed pull request/);
   }, 60000);
 
-  it('builds and packs once, installs the exact tarball, and publishes only unchanged bytes with scripts disabled', () => {
+  it('packs once and publishes the verified tarball on a clean checkout without development dependencies', () => {
     const { cwd, commit } = fixture();
     const commands: Array<[string, string[]]> = [];
     const run: CommandRunner = (command, args, options) => {
@@ -347,13 +347,31 @@ describe('release artifact lifecycle (#804)', () => {
     const receiptPath = verifyArtifact(cwd, { expectedCommit: commit, expectedVersion: '1.0.0', run, tempRoot: temporary() });
     const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
     expect(receipt.input_modes_sha256).toBe(inputModeDigest(snapshotInputs(cwd, commit).modes));
-    expect(existsSync(receipt.artifact)).toBe(true);
+    expect(existsSync(join(dirname(receiptPath), receipt.artifact))).toBe(true);
     expect(commands.filter(([command, args]) => command === 'npm' && args[0] === 'pack')).toHaveLength(1);
     expect(commands.find(([command, args]) => command === 'npm' && args[0] === 'ci')?.[1]).toEqual(expect.arrayContaining(['--offline', '--ignore-scripts', '--omit=dev']));
-    publishArtifact(cwd, receiptPath, { expectedCommit: commit, expectedVersion: '1.0.0', run });
-    expect(commands.at(-1)).toEqual(['npm', ['publish', receipt.artifact, '--ignore-scripts', '--provenance', '--access', 'public', '--tag', 'latest']]);
-    writeFileSync(receipt.artifact, 'changed after verification');
-    expect(() => publishArtifact(cwd, receiptPath, { expectedCommit: commit, expectedVersion: '1.0.0', run })).toThrow(/artifact.*changed/i);
+    const runner = temporary();
+    const checkout = join(runner, 'checkout');
+    execute('git', ['clone', '-q', cwd, checkout], { cwd: runner });
+    const downloaded = join(runner, 'downloaded');
+    renameSync(dirname(receiptPath), downloaded);
+    const downloadedReceipt = join(downloaded, 'receipt.json');
+    const downloadedTarball = join(downloaded, receipt.artifact);
+    const publishScript = join(runner, 'release-artifact.mjs');
+    copyFileSync(new URL('../.github/scripts/release-artifact.mjs', import.meta.url), publishScript);
+    const publish = execute(process.execPath, ['--input-type=module', '--eval', `
+      import { pathToFileURL } from 'node:url';
+      const [script, receipt, commit] = process.argv.slice(2);
+      const { publishArtifact } = await import(pathToFileURL(script));
+      publishArtifact(process.cwd(), receipt, {
+        expectedCommit: commit,
+        expectedVersion: '1.0.0',
+        run: (command, args) => console.log(JSON.stringify([command, args])),
+      });
+    `, 'publish-fixture', publishScript, downloadedReceipt, commit], { cwd: checkout });
+    expect(JSON.parse(publish)).toEqual(['npm', ['publish', downloadedTarball, '--ignore-scripts', '--provenance', '--access', 'public', '--tag', 'latest']]);
+    writeFileSync(downloadedTarball, 'changed after verification');
+    expect(() => publishArtifact(checkout, downloadedReceipt, { expectedCommit: commit, expectedVersion: '1.0.0', run })).toThrow(/artifact.*changed/i);
   }, 60_000);
 
   it('blocks publish after release inputs change or when the planned identity differs', () => {
@@ -368,6 +386,9 @@ describe('release artifact lifecycle (#804)', () => {
       chmodSync(input, mode);
     }
     const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    const misplacedReceipt = join(dirname(receiptPath), 'misplaced.json');
+    writeFileSync(misplacedReceipt, JSON.stringify({ ...receipt, artifact: `../${receipt.artifact}` }));
+    expect(() => publishArtifact(cwd, misplacedReceipt, { expectedCommit: commit, expectedVersion: '1.0.0', run: publish })).toThrow(/identity/);
     delete receipt.input_modes_sha256;
     const missingModeReceipt = join(dirname(receiptPath), 'missing-modes.json');
     writeFileSync(missingModeReceipt, JSON.stringify(receipt));

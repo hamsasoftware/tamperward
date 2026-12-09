@@ -1,18 +1,18 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import Ajv2020 from 'ajv/dist/2020.js';
-import semver from 'semver';
 
 const INPUT_DIRECTORIES = ['src', 'schemas'];
 const INPUT_FILES = ['LICENSE', 'NOTICE', 'README.md', '.npmrc', '.github/scripts/release-artifact.mjs', '.github/workflows/ci.yml', '.github/workflows/release.yml'];
 const ROOT_INPUT = /\.(?:json|[cm]?js|[cm]?ts)$/;
 const hash = (bytes, algorithm = 'sha256', encoding = 'hex') => createHash(algorithm).update(bytes).digest(encoding);
 const json = bytes => JSON.parse(bytes.toString('utf8'));
+const require = createRequire(import.meta.url);
 
 function runCommand(command, args, options) {
   return execFileSync(command, args, { ...options, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', maxBuffer: 32 * 1024 * 1024 });
@@ -59,6 +59,7 @@ function versionNormalized(path, bytes, version) {
 }
 
 function assertVersion(files, version) {
+  const semver = require('semver');
   const manifest = json(files['package.json']);
   const lock = json(files['package-lock.json']);
   if (!semver.valid(version) || manifest.name !== 'tamperward' || manifest.version !== version || lock.version !== version || lock.packages?.['']?.version !== version) {
@@ -200,6 +201,8 @@ export function verifyPackageTree(root, inputs, dist) {
 }
 
 export function validateSchemas(root, version, cwd, run = runCommand) {
+  const Ajv2020 = require('ajv/dist/2020.js');
+  const semver = require('semver');
   const paths = listFiles(root, 'schemas').filter(path => path.endsWith('.schema.json'));
   if (paths.length === 0) throw new Error('release contains no schemas');
   for (const path of paths) {
@@ -218,6 +221,7 @@ export function validateSchemas(root, version, cwd, run = runCommand) {
 }
 
 export function verifyCli(root, fixture, run = runCommand) {
+  const Ajv2020 = require('ajv/dist/2020.js');
   mkdirSync(fixture, { recursive: true });
   run('git', ['init', '-q'], { cwd: fixture });
   mkdirSync(join(fixture, 'test'), { recursive: true });
@@ -236,7 +240,7 @@ export function verifyArtifact(cwd, options) {
   compareInputFiles(expected.files, workingInputs(cwd));
   compareInputModes(expected.modes, workingInputModes(cwd));
   const reviewed = options.repository ? verifyReviewedInputs(cwd, options, expected, run) : undefined;
-  const workspace = mkdtempSync(join(options.tempRoot ?? tmpdir(), 'tamperward-artifact-'));
+  const workspace = mkdtempSync(join(realpathSync(options.tempRoot ?? tmpdir()), 'tamperward-artifact-'));
   let complete = false;
   try {
     rmSync(join(cwd, 'dist'), { recursive: true, force: true });
@@ -265,7 +269,7 @@ export function verifyArtifact(cwd, options) {
     if (hash(readFileSync(artifact)) !== hash(bytes)) throw new Error('release artifact changed during verification');
     const receipt = {
       schema_version: 1, commit: options.expectedCommit, version: options.expectedVersion,
-      inputs_sha256: inputDigest(expected.files), artifact, sha256: hash(bytes),
+      inputs_sha256: inputDigest(expected.files), artifact: packed.filename, sha256: hash(bytes),
       input_modes_sha256: inputModeDigest(expected.modes),
       ...(reviewed ? { repository: options.repository, reviewed_pr: reviewed } : {}),
     };
@@ -281,14 +285,24 @@ export function verifyArtifact(cwd, options) {
 }
 
 export function publishArtifact(cwd, receiptPath, options) {
+  if (!lstatSync(receiptPath).isFile()) throw new Error('release receipt is not a regular file');
   const receipt = json(readFileSync(receiptPath));
-  if (receipt.schema_version !== 1 || receipt.commit !== options.expectedCommit || receipt.version !== options.expectedVersion || !isAbsolute(receipt.artifact) || dirname(receipt.artifact) !== dirname(resolve(receiptPath)) || !receipt.artifact.endsWith('.tgz') || !/^[0-9a-f]{64}$/.test(receipt.sha256) || !/^[0-9a-f]{64}$/.test(receipt.inputs_sha256) || !/^[0-9a-f]{64}$/.test(receipt.input_modes_sha256)) throw new Error('verified artifact identity differs from release plan');
+  const directory = dirname(resolve(receiptPath));
+  const filename = typeof receipt.artifact === 'string' ? basename(receipt.artifact) : '';
+  const artifact = join(directory, filename);
+  if (receipt.schema_version !== 1 || receipt.commit !== options.expectedCommit || receipt.version !== options.expectedVersion ||
+    !/^[a-zA-Z0-9._-]+\.tgz$/.test(filename) || (receipt.artifact !== filename && receipt.artifact !== artifact) ||
+    !/^[0-9a-f]{64}$/.test(receipt.sha256) || !/^[0-9a-f]{64}$/.test(receipt.inputs_sha256) ||
+    !/^[0-9a-f]{64}$/.test(receipt.input_modes_sha256)) {
+    throw new Error('verified artifact identity differs from release plan');
+  }
   if (inputDigest(workingInputs(cwd)) !== receipt.inputs_sha256) throw new Error('release inputs changed after artifact verification');
   if (inputModeDigest(workingInputModes(cwd)) !== receipt.input_modes_sha256) throw new Error('release input modes changed after artifact verification');
   if (options.repository && (receipt.repository !== options.repository || !Number.isSafeInteger(receipt.reviewed_pr?.number) || receipt.reviewed_pr.number <= 0 || !/^[a-f0-9]{40}$/.test(receipt.reviewed_pr?.head))) throw new Error('release receipt lacks reviewed pull request identity');
-  if (hash(readFileSync(receipt.artifact)) !== receipt.sha256) throw new Error('release artifact changed after verification');
-  const tag = semver.prerelease(receipt.version) ? 'next' : 'latest';
-  (options.run ?? runCommand)('npm', ['publish', receipt.artifact, '--ignore-scripts', '--provenance', '--access', 'public', '--tag', tag], { cwd });
+  if (!lstatSync(artifact).isFile() || hash(readFileSync(artifact)) !== receipt.sha256) throw new Error('release artifact changed after verification');
+  // The verifier has already checked the version against the release manifests.
+  const tag = receipt.version.split('+', 1)[0].includes('-') ? 'next' : 'latest';
+  (options.run ?? runCommand)('npm', ['publish', artifact, '--ignore-scripts', '--provenance', '--access', 'public', '--tag', tag], { cwd });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -299,7 +313,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const receipt = json(readFileSync(receiptPath));
       console.log(`verified release ${receipt.version} commit=${receipt.commit} inputs=${receipt.inputs_sha256} modes=${receipt.input_modes_sha256} artifact=${receipt.sha256}`);
       if (receipt.reviewed_pr) console.log(`reviewed pull request ${receipt.repository}#${receipt.reviewed_pr.number} head=${receipt.reviewed_pr.head}`);
-      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `receipt=${receiptPath}\n`);
+      if (process.env.GITHUB_OUTPUT) {
+        const artifactPath = join(dirname(receiptPath), receipt.artifact);
+        appendFileSync(process.env.GITHUB_OUTPUT, `receipt=${receiptPath}\npackage=${artifactPath}\n`);
+      }
       else console.log(`receipt=${receiptPath}`);
     } else if (process.argv[2] === 'publish' && process.env.ARTIFACT_RECEIPT) {
       publishArtifact(process.cwd(), process.env.ARTIFACT_RECEIPT, options);
