@@ -124,9 +124,47 @@ const GLOB_CHARS = /[*?[]/;
  *  `a.ts` and `a.js`; `a.{ts}` — one alternative, which bash leaves alone but
  *  the runner would still spell the file — is `a.ts`. */
 export function expandBraces(t: string): string[] {
-  const m = t.match(/^([^{]*)\{([^{}]*)\}(.*)$/);
-  if (!m) return [t];
-  return m[2].split(',').flatMap((alt) => expandBraces(`${m[1]}${alt}${m[3]}`));
+  const maxAlternatives = 256;
+  const maxExpandedLength = 1024 * 1024;
+  const maxGroups = 4096;
+  let alternatives = 1;
+  let longest = t.length;
+  const groups: Array<{ prefix: string; choices: string[] }> = [];
+  const braces = /([^{]*)\{([^{}]*)\}/y;
+  let end = 0;
+  for (let group = braces.exec(t); group; group = braces.exec(t)) {
+    const [, prefix, body] = group;
+    const choices = body.split(',', maxAlternatives + 1);
+    alternatives *= choices.length;
+    if (alternatives > maxAlternatives || alternatives * longest > maxExpandedLength || groups.length === maxGroups) {
+      throw new RangeError('Shell brace expansion exceeds the command analysis limit.');
+    }
+    longest -= body.length + 2 - Math.max(...choices.map((choice) => choice.length));
+    groups.push({ prefix, choices });
+    end = braces.lastIndex;
+  }
+  if (groups.length === 0) return [t];
+
+  // Keep the output in shell order. A chain of singleton groups needs no
+  // Cartesian product and should be joined only once.
+  const varying: typeof groups = [];
+  let fixed: string[] = [];
+  for (const { prefix, choices } of groups) {
+    fixed.push(prefix);
+    if (choices.length === 1) {
+      fixed.push(choices[0]);
+    } else {
+      varying.push({ prefix: fixed.join(''), choices });
+      fixed = [];
+    }
+  }
+  fixed.push(t.slice(end));
+  const suffix = fixed.join('');
+  let expanded = [''];
+  for (const { prefix, choices } of varying) {
+    expanded = expanded.flatMap((word) => choices.map((choice) => word + prefix + choice));
+  }
+  return expanded.map((word) => word + suffix);
 }
 
 /** A shell glob as a matcher over listing paths: `*` and `?` stay inside a path

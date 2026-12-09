@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { Change, DiffLine, FileChange, FileOp, Hunk } from '../../types';
 import { parseDiff } from '../../diff/parse';
+import { PATCH_ARGS, patchGitEnv } from '../../git/trusted';
 import { inspectResolved, textOf } from '../../disk';
 import { execFailure, isRecord } from '../../narrow';
 
@@ -176,7 +177,9 @@ export function synthFileChange(displayPath: string, before: string | null, afte
       // whose content added `it.skip` plus a `\0` therefore reached the line-based
       // rules with no hunks at all and was allowed (see src/git/build.ts DIFF_ARGS —
       // the same override every git view uses).
-      const raw = execFileSync('git', ['diff', '--no-index', '--no-color', '--text', a, b], {
+      const raw = execFileSync('git', [...PATCH_ARGS, '--no-index', '--', a, b], {
+        cwd: dir,
+        env: patchGitEnv(),
         encoding: 'utf8',
         maxBuffer: RECONSTRUCT_MAXBUFFER(),
         timeout: RECONSTRUCT_TIMEOUT_MS(),

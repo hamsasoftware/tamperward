@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Externalize oversized evidence files out of a state snapshot before it is
+# Externalize tarballs and oversized evidence files out of a state snapshot before it is
 # committed to the git state branch.
 #
 # WHY. The counted run checkpoints runs-counted/ to a git branch (ci-pilot-state.sh).
@@ -11,11 +11,11 @@
 # (pre-receive hook, GH001) — which is exactly the Round-4 seq-145 failure (a 284 MB
 # sqllineage tree). See DEVIATIONS.md D43.
 #
-# WHAT. Given a snapshot directory, any file over the threshold is uploaded to a durable
+# WHAT. Given a snapshot directory, every tarball and every file over the threshold is uploaded to a durable
 # GitHub Release asset (content-addressed by its sha256, no expiry, not LFS) and replaced
 # IN PLACE by a `<file>.external.json` pointer carrying sha256, size and the immutable
 # locator. The state branch then commits the pointer, never the multi-hundred-MB blob.
-# Files at or under the threshold are untouched, so a snapshot with no oversized evidence
+# Other files at or under the threshold are untouched, so a snapshot with no external evidence
 # is byte-identical to before and never even invokes `gh`.
 #
 #   externalize-evidence.sh <snapshot_dir> [find_size_threshold] [release_tag]
@@ -38,14 +38,21 @@ export GH_TOKEN="$GITHUB_TOKEN"
 
 msg() { echo "externalize-evidence: $*"; }
 
-# Oversized files only (never re-process an existing pointer).
-mapfile -t BIG < <(find "$DIR" -type f ! -name '*.external.json' -size "$THRESH" 2>/dev/null | sort)
+# Skip pointers from a previous checkpoint.
+mapfile -d '' -t BIG < <(
+  find "$DIR" -type f ! -name '*.external.json' \
+    \( -name '*.tar' -o -name '*.tar.gz' -o -name '*.tgz' -o -size "$THRESH" \) -print0
+)
 if [ "${#BIG[@]}" -eq 0 ]; then
-  msg "no files over ${THRESH} under ${DIR} — nothing to externalize"
+  msg "no tarballs or files over ${THRESH} under ${DIR}"
   exit 0
 fi
 
-command -v gh >/dev/null 2>&1 || { echo "::error::externalize-evidence: ${#BIG[@]} oversized file(s) present but the gh CLI is unavailable — refusing to push a snapshot that GitHub will reject"; exit 1; }
+visibility=$(gh repo view "$REPO" --json visibility --jq '.visibility' 2>/dev/null) || {
+  msg "cannot verify evidence repository visibility"
+  exit 1
+}
+[ "$visibility" = PRIVATE ] || { msg "evidence requires a private repository"; exit 1; }
 
 # Ensure the durable release exists (idempotent).
 if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then

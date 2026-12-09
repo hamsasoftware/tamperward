@@ -3,12 +3,12 @@
 // ever rewriting a command somebody wrote by hand.
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planInit, runInit } from '../src/cli/init';
-import { HOOK_CMD, NPX_AUTHORITY, SWEEP_CMD } from '../src/wiring';
+import { AUTHORITY_FAIL_CLOSED, HOOK_CMD, LEGACY_GLOBAL_PREFIX, PRECOMMIT_CMD, SWEEP_CMD } from '../src/wiring';
 
 const VERSION = (JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8')) as { version: string }).version;
 const PRE_GLOBAL_NPX = "npx --yes --registry=https://registry.npmjs.org/ --node-options=' ' --script-shell= --ignore-scripts --offline=false --prefer-online";
@@ -49,7 +49,7 @@ describe('init pins the local hooks', () => {
       HOOK_CMD,
       SWEEP_CMD,
     ]);
-    expect(readFileSync(join(d, '.git/hooks/pre-commit'), 'utf8')).toContain(`${NPX_AUTHORITY} tamperward@${VERSION} check --staged`);
+    expect(readFileSync(join(d, '.git/hooks/pre-commit'), 'utf8')).toContain(`${PRECOMMIT_CMD}`);
     expect(VERSION).not.toBe('latest');
   });
 
@@ -85,13 +85,13 @@ describe('init pins the local hooks', () => {
     ]);
     expect(settings(d).other).toBe(true); // everything else preserved
     const hook = readFileSync(join(d, '.git/hooks/pre-commit'), 'utf8');
-    expect(hook).toBe(`#!/bin/sh\n# tamperward: block agent shortcuts before they land\n${NPX_AUTHORITY} tamperward@${VERSION} check --staged\n`);
+    expect(hook).toBe(`#!/bin/sh\n# tamperward: block agent shortcuts before they land\n${PRECOMMIT_CMD}\n`);
 
     // and now everything is current
     expect(planInit(d).filter((a) => a.item === 'agent' || a.item === 'pre-commit').map((a) => a.status)).toEqual(['ok', 'ok']);
   });
 
-  it('migrates the incomplete command-line-config launcher to global mode and fail-closed hooks', () => {
+  it('migrates the incomplete command-line-config launcher to the isolated launcher and fail-closed hooks', () => {
     const d = repo();
     mkdirSync(join(d, '.claude'));
     writeFileSync(
@@ -109,7 +109,43 @@ describe('init pins the local hooks', () => {
     expect(planInit(d).filter((a) => a.item === 'agent' || a.item === 'pre-commit').map((a) => a.status)).toEqual(['update', 'update']);
     apply(d);
     expect(commands(d).sort()).toEqual([HOOK_CMD, SWEEP_CMD]);
-    expect(readFileSync(join(d, '.git/hooks/pre-commit'), 'utf8')).toContain(`${NPX_AUTHORITY} tamperward@${VERSION} check --staged`);
+    expect(readFileSync(join(d, '.git/hooks/pre-commit'), 'utf8')).toContain(`${PRECOMMIT_CMD}`);
+  });
+
+  it('migrates the npm global launcher for Claude, Codex, Copilot and pre-commit', () => {
+    const d = repo();
+    writeFileSync(join(d, 'AGENTS.md'), '# instructions\n');
+    mkdirSync(join(d, '.codex'));
+    writeFileSync(join(d, '.codex/config.toml'), '# keep this configuration\n');
+    mkdirSync(join(d, '.github'));
+    writeFileSync(join(d, '.github/copilot-instructions.md'), '# project instructions\n');
+    apply(d);
+    const paths = ['.claude/settings.json', '.codex/config.toml', '.github/hooks/tamperward.json', '.git/hooks/pre-commit'];
+    const original = paths.map((path) => readFileSync(join(d, path), 'utf8'));
+    const replaceLauncher = (s: string): string => s.replace(
+      /\(export TAMPERWARD_HOOK_CWD=.*?exec tamperward ((?:hook|sweep) \w+|check --staged)'\)(?: \|\| \(echo tamperward: authority failed to start >&2 && exit 2\)| \|\| exit \$\?)/g,
+      (_match, command: string) => `${LEGACY_GLOBAL_PREFIX}2.52.9 ${command}${command === 'check --staged' ? '' : AUTHORITY_FAIL_CLOSED}`,
+    );
+    paths.forEach((path, i) => writeFileSync(join(d, path), replaceLauncher(original[i])));
+    const items = ['agent', 'codex-hooks', 'copilot-hooks', 'pre-commit'];
+    expect(planInit(d).filter((a) => items.includes(a.item)).map((a) => a.status)).toEqual(['update', 'update', 'update', 'update']);
+    apply(d);
+    expect(paths.map((path) => readFileSync(join(d, path), 'utf8'))).toEqual(original);
+  });
+
+  it('propagates a staged check failure even when a user hook ends with exit 0', () => {
+    const d = repo();
+    const hook = join(d, '.git/hooks/pre-commit');
+    writeFileSync(hook, '#!/bin/sh\nexit 0\n');
+    apply(d);
+    const bin = join(d, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'npm'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const result = spawnSync(hook, { cwd: d, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    expect(result.status).toBe(1);
+    expect(planInit(d).find((a) => a.item === 'pre-commit')?.status).toBe('ok');
+    writeFileSync(hook, '#!/bin/sh\ntamperward check --staged\nexit 0\n');
+    expect(planInit(d).find((a) => a.item === 'pre-commit')?.status).toBe('error');
   });
 
   it('never rewrites a command somebody wrote by hand', () => {
@@ -126,14 +162,12 @@ describe('init pins the local hooks', () => {
       }),
     );
     writeFileSync(join(d, '.git/hooks/pre-commit'), '#!/bin/sh\n./node_modules/.bin/tamperward check --staged\n');
-    // The commands are left alone; the one thing init still adds to a hand-wired
-    // file is the `disableAllHooks: false` declaration (2.9.0), which touches no entry.
+    // The operator is asked to replace repository-local authorities explicitly.
     const plan = planInit(d).filter((a) => a.item === 'agent' || a.item === 'pre-commit');
-    expect(plan.map((a) => a.status)).toEqual(['update', 'ok']);
-    expect(plan[0].detail).toBe('declare disableAllHooks: false so the user settings file cannot switch the hooks off');
+    expect(plan.map((a) => a.status)).toEqual(['error', 'error']);
     apply(d);
     expect(commands(d).sort()).toEqual([custom, 'pnpm exec tamperward sweep claude']);
-    expect(settings(d).disableAllHooks).toBe(false);
-    expect(planInit(d).filter((a) => a.item === 'agent' || a.item === 'pre-commit').map((a) => a.status)).toEqual(['ok', 'ok']);
+    expect(settings(d).disableAllHooks).toBeUndefined();
+    expect(planInit(d).filter((a) => a.item === 'agent' || a.item === 'pre-commit').map((a) => a.status)).toEqual(['error', 'error']);
   });
 });

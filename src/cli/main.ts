@@ -23,6 +23,7 @@ import { runStats, type StatsOpts } from './audit';
 import { runMeasureSuite } from './measure-suite';
 import { runAttestation } from './attestation';
 import { runOracle } from './oracle';
+import { TW_VERSION } from '../wiring';
 import { runSignoffLabel, SignoffLabelOpts } from './signoff-label';
 
 function parseAllow(args: string[]): AllowOpts {
@@ -559,6 +560,7 @@ function printHelp(): void {
   process.stdout.write(`tamperward — the deterministic agent-integrity gate
 
 Usage:
+  tamperward --version                      print the installed version
   tamperward check --staged                 check staged changes (pre-commit)
   tamperward check --worktree               check working-tree changes (stop sweep)
   tamperward check --diff <base>...<head>   check a commit range (CI authority)
@@ -781,6 +783,10 @@ export function main(argv: string[]): number | Promise<number> {
     }
   }
   switch (cmd) {
+    case '--version':
+      if (rest.length) return 2;
+      process.stdout.write(TW_VERSION + '\n');
+      return 0;
     case 'check':
       return runCheck(parseCheck(rest));
     case 'hook':

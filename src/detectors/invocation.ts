@@ -11,7 +11,7 @@
 // neutralised (named), or removed (a non-check, or a check of another kind).
 
 import { MATRIX_TOKEN, foldExpressions } from './gh-expression';
-import { segments } from './command';
+import { segments, shellWord, tokens } from './command';
 
 // A check keyword only counts in INVOCATION POSITION. Matching it anywhere on the line
 // flagged `TAGS="$(npm view tamperward dist-tags ...)"` as a removed check — the word
@@ -46,6 +46,17 @@ export function canonical(core: string): string {
   s = s.replace(/^exec\s+(?:t|tst)(?=\s|$)/, 'exec test');
   s = s.replace(/^exec\s+/, '');
   return s.replace(/\s+--\s*$/, '').trim();
+}
+
+/** Runner modes that enumerate or compile tests without executing them. Cargo
+ *  options after the separator belong to the test binary, not to Cargo. */
+function omitsTestExecution(canon: string): boolean {
+  if (!/^(?:vitest|cargo)\b/.test(canon)) return false;
+  const [runner, subcommand, ...args] = tokens(canon).map(shellWord);
+  if (runner === 'vitest') return subcommand === 'list';
+  if (runner !== 'cargo' || subcommand !== 'test') return false;
+  const separator = args.indexOf('--');
+  return (separator === -1 ? args : args.slice(0, separator)).includes('--no-run');
 }
 
 /** `uses:` identity stops at the version: `actions/setup-node@v3` → `@v4` is a bump. */
@@ -136,14 +147,19 @@ const COMMAND_PREFIX =
 const CHECK_HEAD =
   /^(?:(?:test|tests|lint|typecheck|type-check|coverage)(?::\S+)?(?=\s|$)|(?:jest|vitest|eslint|tsc|playwright|pytest|tamperward|mocha|ava|oxlint|tsgo|mypy|golangci-lint)\b|node --test\b|biome (?:ci|check|lint)\b|deno (?:test|lint|check)\b|ruff check\b|(?:make|cargo|go) test\b|gradle\w* (?:test|check)\b)/;
 
+function commandAtHead(seg: string): string {
+  return canonical(seg.replace(COMMAND_PREFIX, ''));
+}
+
 /** A survival candidate must invoke the check in COMMAND POSITION: at the head of a
  *  shell segment, behind nothing but assignments and wrappers. `echo "npm test"`, a
  *  `name: npm test`, a folded scalar's continuation and a heredoc's body all carry the
  *  words without running them (issue #436). */
 function inCommandPosition(core: string): boolean {
-  return canonical(core)
-    .split(/\s*(?:&&|\|\||;|\|)\s*/)
-    .some((seg) => CHECK_HEAD.test(canonical(seg.replace(COMMAND_PREFIX, ''))));
+  return segments(canonical(core)).some((seg) => {
+    const command = commandAtHead(seg);
+    return CHECK_HEAD.test(command) && !omitsTestExecution(command);
+  });
 }
 
 
@@ -199,6 +215,8 @@ export function survives(removedCore: string, isUses: boolean, afterCores: strin
   let neutralised: string | undefined;
   for (const raw of afterCores) {
     const a = canonical(raw);
+    const hasNonExecution = segments(a).some((seg) => omitsTestExecution(commandAtHead(seg)));
+    if (hasNonExecution && !inCommandPosition(raw)) continue;
     if (a === r) return { state: 'kept' };
     if (a.startsWith(r + ' ')) {
       const rest = a.slice(r.length);
@@ -407,6 +425,7 @@ function descriptors(cmd: string, runner: RunnerName | undefined, opts: Weakenin
     if (!invokesCheck(inner)) continue;
     const kind = scriptKind(inner);
     const canon = canonical(inner);
+    if (omitsTestExecution(canon)) continue;
     const rn = runner ?? runnerOfSegment(canon);
     const args = canon.includes(' ') ? ' ' + canon.slice(canon.indexOf(' ') + 1) : ' ';
     if (wrapped) out.push({ key: 'timeout', what: 'a timeout wrapper', direction: 'added' });
@@ -450,7 +469,8 @@ function checkStatements(cmd: string): Array<{ kind: Kind; canon: string }> {
     const w = seg.match(TIMEOUT_WRAP);
     const inner = unwrap(w ? w[1] : seg);
     const kind = scriptKind(inner);
-    if (kind) out.push({ kind, canon: canonical(inner) });
+    const canon = canonical(inner);
+    if (kind && !omitsTestExecution(canon)) out.push({ kind, canon });
   }
   return out;
 }

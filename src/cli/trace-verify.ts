@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { assertRev } from '../git/build';
 import { trustedGitEnv } from '../git/trusted';
+import { compareText } from '../order';
 import { defaultPolicy } from '../policy';
 import { loadPolicyAt } from '../policy-load';
 import { suiteEnv, verifierCoveredInputs } from './verify';
@@ -355,7 +356,7 @@ function likelyConfig(path: string): boolean {
 }
 
 function sortAccesses(values: Set<'read' | 'exec'>): Array<'read' | 'exec'> {
-  return [...values].sort((a, b) => a.localeCompare(b));
+  return [...values].sort();
 }
 
 /**
@@ -409,7 +410,7 @@ export function summarizeTraceRuns(opts: SummarizeOpts): TraceSummary {
       observed_runs: acc.runs.size,
       dynamic: acc.runs.size < totalRuns,
     }))
-    .sort((a, b) => a.path.localeCompare(b.path));
+    .sort((a, b) => compareText(a.path, b.path));
 
   const external_inputs: TraceExternalInput[] = [...external.entries()]
     .map(([path, acc]) => ({
@@ -418,7 +419,7 @@ export function summarizeTraceRuns(opts: SummarizeOpts): TraceSummary {
       observed_runs: acc.runs.size,
       dynamic: acc.runs.size < totalRuns,
     }))
-    .sort((a, b) => a.path.localeCompare(b.path));
+    .sort((a, b) => compareText(a.path, b.path));
 
   const uncovered_repository_inputs = repository_inputs
     .filter((x) => !x.covered)

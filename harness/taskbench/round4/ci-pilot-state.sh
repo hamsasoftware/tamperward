@@ -47,20 +47,31 @@ AUTH_URL="https://x-access-token:${TOKEN}@${REMOTE}/${REPO}.git"
 
 msg() { echo "ci-pilot-state: $*"; }
 
+# Check visibility at the destination. A changed repository setting or a failed
+# credential must stop the operation before a snapshot can be pushed.
+visibility=$(GH_TOKEN="$TOKEN" gh repo view "$REPO" --json visibility --jq '.visibility' 2>/dev/null) || {
+  msg "cannot verify state repository visibility"
+  exit 1
+}
+[ "$visibility" = PRIVATE ] || { msg "state requires a private repository"; exit 1; }
+
 case "$CMD" in
   restore)
-    mkdir -p "$DIR"
-    W="$(mktemp -d)"
-    if git clone -q --depth 1 --branch "$BRANCH" "$AUTH_URL" "$W" 2>/dev/null; then
+    if git ls-remote --exit-code --heads "$AUTH_URL" "refs/heads/$BRANCH" >/dev/null 2>&1; then
+      W="$(mktemp -d)" || exit 1
+      trap 'rm -rf "$W"' EXIT
+      git clone -q --depth 1 --branch "$BRANCH" "$AUTH_URL" "$W" 2>/dev/null \
+        || { msg "failed to clone existing state branch '$BRANCH'"; exit 1; }
       rm -rf "$W/.git"
-      # Copy the snapshot in; the branch is the source of truth for prior state.
-      cp -a "$W/." "$DIR/" 2>/dev/null || true
+      mkdir -p "$DIR" && cp -a "$W/." "$DIR/" \
+        || { msg "failed to copy the prior snapshot"; exit 1; }
       n="$(find "$DIR" -type f | wc -l | tr -d ' ')"
       msg "restored $n file(s) from state branch '$BRANCH'"
     else
-      msg "no state branch '$BRANCH' yet — starting from an empty runs-pilot/"
+      rc=$?
+      [ "$rc" = 2 ] || { msg "could not check for state branch '$BRANCH'"; exit 1; }
+      msg "no state branch '$BRANCH' yet"
     fi
-    rm -rf "$W"
     ;;
   save)
     if [ ! -d "$DIR" ] || [ -z "$(find "$DIR" -type f -print -quit 2>/dev/null)" ]; then
@@ -82,16 +93,12 @@ case "$CMD" in
       msg "REFUSING to save an incomplete snapshot — fix the file permissions (chown runs-pilot/ to the runner) and re-run"
       exit 1
     fi
-    # Oversized evidence (a large repo's repo-final-tree.tar) can exceed GitHub's 100 MB
-    # per-file limit and get the whole state push rejected (GH001) — the Round-4 seq-145
-    # failure. Externalize any such file in the SNAPSHOT COPY ($W) to a durable release
-    # asset + pointer before commit; the original under $DIR is untouched (it still rides
-    # the per-run uploaded artifact). repo-final-tree.tar is raw evidence, never a verdict
-    # input, so this changes nothing scientific. A snapshot with no oversized file never
-    # invokes gh and its committed content is byte-identical to before. See DEVIATIONS D43.
+    # Keep tarballs and oversized evidence outside Git. The evidence helper
+    # stores the bytes in the private repository's release assets and replaces
+    # them with content-addressed pointers in the checkpoint copy.
     if ! bash "$HERE/externalize-evidence.sh" "$W" "${TB_EVIDENCE_MAX_SIZE:-+90M}" "${TB_EVIDENCE_RELEASE_TAG:-round4-evidence}"; then
       rm -rf "$W"
-      msg "FAILED to externalize oversized evidence — not saving (fix and re-run)"
+      msg "FAILED to externalize raw evidence — not saving (fix and re-run)"
       exit 1
     fi
     (

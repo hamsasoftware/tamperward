@@ -60,7 +60,7 @@ describe('fresh repo', () => {
     const d = repo();
     apply(d);
     const before = readFileSync(join(d, '.claude/settings.json'), 'utf8');
-    expect(statuses(d)).toEqual({ policy: 'ok', agent: 'ok', 'pre-commit': 'ok', ci: 'ok', codeowners: 'ok' });
+    expect(statuses(d)).toEqual({ policy: 'ok', agent: 'ok', 'pre-commit': 'ok', ci: 'ok', codeowners: 'skip' });
     apply(d);
     expect(readFileSync(join(d, '.claude/settings.json'), 'utf8')).toBe(before);
   });
@@ -212,7 +212,7 @@ describe('merging, never clobbering', () => {
     apply(d);
     const hook = readFileSync(join(d, '.git/hooks/pre-commit'), 'utf8');
     expect(hook).toContain('my-existing-check');
-    expect(hook.match(/tamperward@\S+ check --staged/g)).toHaveLength(1);
+    expect(hook.match(/--package=tamperward@\S+ .*exec tamperward check --staged/g)).toHaveLength(1);
   });
 
   it('prefers husky when .husky/ exists', () => {

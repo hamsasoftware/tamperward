@@ -11,6 +11,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Finding } from '../types';
 import { repoContext } from '../repo-context';
 import { appendRegular, openRegular, stateDirectory } from '../disk';
+import { compareText } from '../order';
 import { parseMeasurement } from './measurements';
 
 export const AUDIT_SCHEMA_VERSION = 1 as const;
@@ -435,20 +436,20 @@ export function createAuditAggregator(): AuditAggregator {
       if (event.oob_signoff === true) oobSignoffs++;
       const ms = Date.parse(event.timestamp);
       const { first, last } = bounds;
-      if (first === null || ms < first.ms || (ms === first.ms && event.id.localeCompare(first.id) < 0)) {
+      if (first === null || ms < first.ms || (ms === first.ms && compareText(event.id, first.id) < 0)) {
         bounds.first = { ms, id: event.id, timestamp: event.timestamp };
       }
-      if (last === null || ms > last.ms || (ms === last.ms && event.id.localeCompare(last.id) > 0)) {
+      if (last === null || ms > last.ms || (ms === last.ms && compareText(event.id, last.id) > 0)) {
         bounds.last = { ms, id: event.id, timestamp: event.timestamp };
       }
     },
     finish() {
       const by_rule = [...rules.entries()]
         .map(([rule, counts]) => ({ rule, ...counts }))
-        .sort((a, b) => b.events - a.events || a.rule.localeCompare(b.rule));
+        .sort((a, b) => b.events - a.events || compareText(a.rule, b.rule));
       const by_surface = [...surfaces.entries()]
         .map(([surface, count]) => ({ surface, events: count }))
-        .sort((a, b) => b.events - a.events || a.surface.localeCompare(b.surface));
+        .sort((a, b) => b.events - a.events || compareText(a.surface, b.surface));
       return {
         schema_version: AUDIT_SCHEMA_VERSION,
         events,

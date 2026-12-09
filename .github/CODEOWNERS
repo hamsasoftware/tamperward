@@ -18,3 +18,10 @@
 /package.json           @hamsa-jama
 /package-lock.json      @hamsa-jama
 /tsconfig.json          @hamsa-jama
+/.gitattributes         @hamsa-jama
+/.gitmodules            @hamsa-jama
+/.npmrc                 @hamsa-jama
+/harness/               @hamsa-jama
+/schemas/               @hamsa-jama
+/test/                  @hamsa-jama
+/vitest*.config.ts      @hamsa-jama

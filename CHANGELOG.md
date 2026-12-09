@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.52.10] — 2026-12-09
+
+### Fixed
+
+- Generated hooks launch the pinned npm package outside the candidate project.
+  Re-run `tamperward init` to migrate existing hooks. Pre-commit failures now
+  propagate through user scripts, and doctor flags broken wiring.
+- Internal Git patches use fixed formatting with external diff and text conversion
+  disabled. Blob reads are batched, and Stop accepts SHA-256 baselines and
+  repositories awaiting their first commit.
+- Bound TypeScript parsing and shell brace expansion, preserve findings when a
+  rename crosses a rule exclusion, and reject compile-only or listing commands
+  as proof that a test suite ran.
+- Install trusted npm dependencies for generated CI, isolate test fixtures from
+  contributor Git config, and disable install lifecycle scripts in the publish job.
+- Added `tamperward --version` and corrected the quickstart and setup output.
+
+### Changed
+
+- Remove third-party benchmark payloads and raw agent transcripts from the
+  public source tree while retaining the published aggregate evidence.
+
 ## [2.52.9] — 2026-11-19
 
 ### Fixed

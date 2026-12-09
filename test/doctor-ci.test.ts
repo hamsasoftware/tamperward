@@ -91,7 +91,10 @@ describe('tamperward doctor CI envelope (#331)', () => {
   it('accepts a custom job whose numeric outer timeout covers the trusted two-stage budget + reserve', () => {
     const cwd = repo(9_000);
     workflow(cwd, 360, 'security');
-    expect(runDoctor({ cwd, base: 'HEAD' })).toBe(0);
+    const result = capture(() => runDoctor({ cwd, base: 'HEAD' }));
+    expect(result.code).toBe(2);
+    expect(result.out).toMatch(/CI verifier envelope OK/);
+    vi.restoreAllMocks();
   });
 
   it('refuses an outer timeout that cannot cover the trusted policy budget', () => {
@@ -122,7 +125,10 @@ describe('tamperward doctor CI envelope (#331)', () => {
       join(cwd, '.tamperward.yml'),
       'version: 1\nverify:\n  command: npm test\n  budget: 1\n',
     );
-    expect(runDoctor({ cwd, base: 'HEAD' })).toBe(0);
+    const result = capture(() => runDoctor({ cwd, base: 'HEAD' }));
+    expect(result.code).toBe(2);
+    expect(result.out).toMatch(/CI verifier envelope OK/);
+    vi.restoreAllMocks();
 
     workflow(cwd, 100);
     const r = capture(() => runDoctor({ cwd, base: 'HEAD' }));
@@ -136,7 +142,10 @@ describe('tamperward doctor CI envelope (#331)', () => {
       'security.yaml',
       'name: security\njobs:\n  verify-security:\n    timeout-minutes: 70\n    steps:\n      - run: /usr/local/bin/tamperward verify --base main\n',
     );
-    expect(runDoctor({ cwd, base: 'HEAD' })).toBe(0);
+    const result = capture(() => runDoctor({ cwd, base: 'HEAD' }));
+    expect(result.code).toBe(2);
+    expect(result.out).toMatch(/CI verifier envelope OK/);
+    vi.restoreAllMocks();
   });
 
   it('validates every discovered verify job and never lets an unrelated roomy job mask an undersized authority', () => {
@@ -254,7 +263,7 @@ describe('doctor authority verdict completeness (#318 follow-up)', () => {
     );
 
     const r = capture(() => runDoctor({ cwd, json: true }));
-    expect(r.code).toBe(0);
+    expect(r.code).toBe(2);
     const doc = JSON.parse(r.out);
     expect(doc.authoritative).toBe(false);
     expect(doc.checks).toEqual(expect.arrayContaining([
@@ -331,7 +340,7 @@ describe('doctor authority verdict completeness (#318 follow-up)', () => {
     );
 
     const r = capture(() => runDoctor({ cwd, json: true }));
-    expect(r.code).toBe(0);
+    expect(r.code).toBe(2);
     const doc = JSON.parse(r.out);
     expect(doc.authoritative).toBe(false);
     expect(doc.checks).toEqual(expect.arrayContaining([
@@ -352,7 +361,7 @@ describe('doctor authority verdict completeness (#318 follow-up)', () => {
       command: 'doctor',
       authoritative: true,
     });
-    expect(doc.checks.filter((x: any) => x.state === 'BROKEN')).toEqual([]);
+    expect(doc.checks.filter((x: any) => x.state === 'BROKEN' && x.id !== 'platform')).toEqual([]);
   });
 });
 
@@ -588,7 +597,7 @@ describe('doctor transient-observer health (#329)', () => {
     workflow(cwd, 70);
 
     const unavailable = capture(() => runDoctor({ cwd, base: 'HEAD' }));
-    expect(unavailable.code).toBe(0);
+    expect(unavailable.code).toBe(2);
     expect(unavailable.out).toMatch(/transient observer: unavailable/i);
     expect(unavailable.out).toMatch(/zero events.*not evidence/i);
 
@@ -598,7 +607,7 @@ describe('doctor transient-observer health (#329)', () => {
       // doctor uses the canonical event log, so this custom observer must not
       // make the canonical channel look healthy.
       const stillUnavailable = capture(() => runDoctor({ cwd, base: 'HEAD' }));
-      expect(stillUnavailable.code).toBe(0);
+      expect(stillUnavailable.code).toBe(2);
       expect(stillUnavailable.out).toMatch(/transient observer: unavailable/i);
     } finally {
       w.close();
@@ -613,7 +622,7 @@ describe('doctor transient-observer health (#329)', () => {
     const w = startWatcher(cwd, defaultEventLog(cwd), defaultPolicy());
     try {
       const r = capture(() => runDoctor({ cwd, base: 'HEAD' }));
-      expect(r.code).toBe(0);
+      expect(r.code).toBe(2);
       expect(r.out).toMatch(/transient observer: healthy/i);
       expect(r.out).toMatch(/0 event/i);
       expect(r.out).toMatch(/advisory/i);
@@ -727,7 +736,7 @@ describe('doctor installation posture (#318)', () => {
     const cwd = repo(300);
     workflow(cwd, 70);
     const r = capture(() => runDoctor({ cwd, base: 'HEAD', json: true }));
-    expect(r.code).toBe(0);
+    expect(r.code).toBe(2);
     const doc = JSON.parse(r.out);
     expect(doc).toMatchObject({
       command: 'doctor',

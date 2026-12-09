@@ -8,7 +8,7 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -701,7 +701,7 @@ describe('GitHub authority', () => {
     };
     const s = await onboard(d, ['y', 'y', 'n', 'y'], { skipDemo: true, branch: 'main' }, { runners: { doctor } });
     expect(s.questions.some((q) => /GitHub branch protection/.test(q))).toBe(true);
-    expect(doctorCalls).toEqual([{ cwd: d, github: true, repo: 'acme/project', branch: 'main' }]);
+    expect(doctorCalls).toEqual([{ cwd: realpathSync(d), github: true, repo: 'acme/project', branch: 'main' }]);
     expect(s.out).toMatch(/GitHub authority is not verified yet/);
     expect(s.out).toMatch(/HTTP 401/);
     expect(s.out).toContain('tamperward doctor --github --repo acme/project --branch main');

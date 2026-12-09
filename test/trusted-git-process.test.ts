@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { diffRange, diffSince, diffStaged } from '../src/git/build';
 import { readTrustedGit, trustedGitAncestor } from '../src/git/process';
 
 const dirs: string[] = [];
@@ -61,4 +62,37 @@ describe('bounded trusted Git processes (#800)', () => {
     expect(() => readTrustedGit(['rev-parse', 'HEAD'], cwd)).toThrow();
     expect(Date.now() - started).toBeLessThan(6000);
   }, 10000);
+});
+
+describe('trusted patch input', () => {
+  it('uses the same patch and blobs with user diff settings and environment overrides', () => {
+    const { cwd, first, head } = repo();
+    const file = join(cwd, 'candidate');
+    writeFileSync(file, 'staged\n');
+    execFileSync('git', ['add', 'candidate'], { cwd });
+    const views = [() => diffStaged({ cwd }), () => diffSince(first, { cwd }), () => diffRange(first, head, { cwd })];
+    const expected = views.map((view) => view());
+    expect(expected.every((changes) => changes.length === 1)).toBe(true);
+    for (const [name, value] of Object.entries({
+      'diff.external': 'false',
+      'diff.noprefix': 'true',
+      'diff.relative': 'true',
+      'diff.context': '0',
+      'diff.orderFile': 'missing-order-file',
+      'diff.suppressBlankEmpty': 'true',
+    })) execFileSync('git', ['config', name, value], { cwd });
+    vi.stubEnv('GIT_EXTERNAL_DIFF', 'false');
+    vi.stubEnv('GIT_DIFF_OPTS', '--unified=0');
+    expect(views.map((view) => view())).toEqual(expected);
+  });
+
+  it('preserves exact content when batch records contain NUL or a path contains a newline', () => {
+    const { cwd } = repo();
+    for (const [path, content] of [['with spaces', 'a\0b\n'], ['with\nlf', 'c\nd\n']]) {
+      writeFileSync(join(cwd, path), content);
+    }
+    execFileSync('git', ['add', '.'], { cwd });
+    const actual = diffStaged({ cwd }).map((change) => change.kind === 'file' && [change.path, change.after]);
+    expect(actual).toEqual([['with\nlf', 'c\nd\n'], ['with spaces', 'a\0b\n']]);
+  });
 });

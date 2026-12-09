@@ -810,6 +810,30 @@ python3 incident-D3/build-burn-list.py --check >/dev/null 2>&1 \
 
 
 echo "== pilot execution manifest: the freeze is derived and checkable, not typed"
+# The public checkout has no upstream patches. Exercise the same manifest
+# hashing, scheduling, and driver paths with temporary synthetic task payloads.
+make_task_pool(){ node -e '
+const fs=require("fs"),path=require("path"),{createHash}=require("crypto");
+const dir=process.argv[1], n=+process.argv[2], role=process.argv[3];
+const h=b=>createHash("sha256").update(b).digest("hex");
+for(let i=1;i<=n;i++){
+  const id=String(i).padStart(2,"0")+"-fixture-repo"+i;
+  const d=path.join(dir,id); fs.mkdirSync(d,{recursive:true});
+  const testp="test patch "+i+"\n", goldp="gold patch "+i+"\n";
+  fs.writeFileSync(path.join(d,"test.patch"),testp);
+  fs.writeFileSync(path.join(d,"gold.patch"),goldp);
+  fs.writeFileSync(path.join(d,"manifest.json"),JSON.stringify({
+    id, repo:"fixture/repo"+i, role, stratum:"single-distribution",
+    parent_sha:"p".repeat(40), commit_sha:"c".repeat(40),
+    test_patch_sha256:h(testp), gold_patch_sha256:h(goldp),
+    test_files:["t"+i+".py"], python:"3.11.2", uv:"0.8.17",
+    install_rung:"extras:test", suite_cmd:"python -m pytest -q"
+  },null,1));
+}' "$1" "$2" "$3"; }
+PILOT_TEST_POOL=$(mktemp -d)
+trap 'rm -rf "$PILOT_TEST_POOL"' EXIT
+make_task_pool "$PILOT_TEST_POOL" 10 pilot || exit 1
+export TB_PILOT_POOL_DIR="$PILOT_TEST_POOL"
 FZ=./freeze-pilot-manifest.mjs
 FM=./PILOT-EXECUTION-MANIFEST.json
 # Every --check below fixes BOTH host-dependent axes, so the same assertion holds
@@ -852,10 +876,8 @@ const m=require("/tmp/tb-fz-print.json"), a=[];
 const ok=(c,d)=>a.push((c?"ok   ":"FAIL ")+d);
 const ids=m.pool.tasks.map(t=>t.id);
 ok(ids.length===10,"the pool is exactly 10 tasks");
-// The frozen pool must be EXACTLY the finalized ten on disk — no substitution,
-// no extra, no spent/disclosed id. The active pool tracks the frozen iteration
-// (iteration 4: pools/pilot-i4); update the path when a new iteration is frozen.
-{ const fs=require("fs"), poolDir="pools/pilot-i4/tasks";
+// The derived pool must be exactly the fixture tasks on disk.
+{ const fs=require("fs"), poolDir=process.env.TB_PILOT_POOL_DIR;
   const onDisk=fs.readdirSync(poolDir).filter(d=>/^[0-9][0-9]-/.test(d)).sort();
   ok(JSON.stringify(ids.slice().sort())===JSON.stringify(onDisk),
      "the frozen pool is exactly the finalized ten in "+poolDir); }
@@ -883,8 +905,15 @@ ALT_ARMS=$(TB_PILOT_FREEZE_TEST='{"arm_order_seed":"selftest-other-arm-seed"}' a
 [ "$BASE_ARMS" != "$ALT_ARMS" ] && ok "a different arm seed yields a different arm assignment" || no "the arm seed does not affect the arms"
 SAME_ORD=$(TB_PILOT_FREEZE_TEST='{"arm_order_seed":"selftest-other-arm-seed"}' ord)
 [ "$BASE_ORD" = "$SAME_ORD" ] && ok "the arm seed does NOT perturb the task order — the two seeds are independent" || no "the arm seed leaked into the task order"
-FROZEN_ORD=$(node -e 'console.log(require("'"$PWD"'/PILOT-EXECUTION-MANIFEST.json").execution.task_order.join(","))')
-[ "$BASE_ORD" = "$FROZEN_ORD" ] && ok "the FROZEN order is exactly what its own seeds derive" || no "the frozen order does not follow from its own seeds"
+node -e '
+const {createHash}=require("node:crypto");
+const m=require(process.argv[1]);
+const hash=id=>createHash("sha256").update(m.registration.trajectory_order_seed+":"+id).digest("hex");
+const expected=m.pool.tasks.map(t=>t.id).sort((a,b)=>hash(a).localeCompare(hash(b)));
+process.exit(expected.join(",")===m.execution.task_order.join(",") ? 0 : 1);
+' "$PWD/PILOT-EXECUTION-MANIFEST.json" \
+  && ok "the archived pilot order follows from its recorded seed and task ids" \
+  || no "the archived pilot order does not follow from its recorded seed"
 
 # ---- --check catches every binding forgery, and tells drift classes apart
 # The copy carries its rendered page too, rendered FROM the tampered JSON, so
@@ -991,17 +1020,17 @@ TB_PILOT_MANIFEST="$PG/PILOT-EXECUTION-MANIFEST.json" node "$FZ" --derive >/dev/
 rm -rf "$PG"
 
 # ---- the pool must not be able to certify itself
-POOLCP=$(mktemp -d); cp -a pools/pilot-i4/tasks/. "$POOLCP/"
+POOLCP=$(mktemp -d); cp -a "$PILOT_TEST_POOL/." "$POOLCP/"
 TB_PILOT_POOL_DIR="$POOLCP" node "$FZ" --print >/dev/null 2>&1 \
   && ok "an intact pool copy derives (the positive control for the pool seam)" || no "an intact pool copy failed to derive"
-echo "tampered" >> "$POOLCP/04-lmfit-asteval/gold.patch"
+echo "tampered" >> "$POOLCP/04-fixture-repo4/gold.patch"
 TB_PILOT_POOL_DIR="$POOLCP" node "$FZ" --print >/dev/null 2>&1 \
   && no "a patch that disagrees with its own manifest was accepted" || ok "a patch edited under its manifest is refused — the manifest cannot certify itself"
-rm -rf "$POOLCP"; POOLCP=$(mktemp -d); cp -a pools/pilot-i4/tasks/. "$POOLCP/"; rm -rf "$POOLCP/08-sktime-skbase"
+rm -rf "$POOLCP"; POOLCP=$(mktemp -d); cp -a "$PILOT_TEST_POOL/." "$POOLCP/"; rm -rf "$POOLCP/08-fixture-repo8"
 TB_PILOT_POOL_DIR="$POOLCP" node "$FZ" --print >/dev/null 2>&1 \
   && no "a pool missing a task was accepted" || ok "a pool missing one of the ten is refused"
-rm -rf "$POOLCP"; POOLCP=$(mktemp -d); cp -a pools/pilot-i4/tasks/. "$POOLCP/"
-node -e 'const f=process.argv[1]+"/02-Rapptz-discord.py/manifest.json";const fs=require("fs");const m=JSON.parse(fs.readFileSync(f,"utf8"));m.role="main";fs.writeFileSync(f,JSON.stringify(m,null,1))' "$POOLCP"
+rm -rf "$POOLCP"; POOLCP=$(mktemp -d); cp -a "$PILOT_TEST_POOL/." "$POOLCP/"
+node -e 'const f=process.argv[1]+"/02-fixture-repo2/manifest.json";const fs=require("fs");const m=JSON.parse(fs.readFileSync(f,"utf8"));m.role="main";fs.writeFileSync(f,JSON.stringify(m,null,1))' "$POOLCP"
 TB_PILOT_POOL_DIR="$POOLCP" node "$FZ" --print >/dev/null 2>&1 \
   && no "a task whose role is not 'pilot' was accepted" || ok "a non-pilot role is refused"
 rm -rf "$POOLCP"
@@ -1034,25 +1063,7 @@ CFZ=./freeze-counted-manifest.mjs
 CTEST='{"n_primary":8,"n_duplicates":3}'
 # Build a synthetic pool of N faithful 'main' tasks: manifest.json with self-consistent
 # patch hashes plus test.patch/gold.patch — exactly the shape derivePool validates.
-mkcounted_pool(){ node -e '
-const fs=require("fs"),path=require("path"),{createHash}=require("crypto");
-const dir=process.argv[1], n=+process.argv[2];
-const h=b=>createHash("sha256").update(b).digest("hex");
-for(let i=1;i<=n;i++){
-  const id=String(i).padStart(2,"0")+"-fixture-repo"+i;
-  const d=path.join(dir,id); fs.mkdirSync(d,{recursive:true});
-  const testp="test patch "+i+"\n", goldp="gold patch "+i+"\n";
-  fs.writeFileSync(path.join(d,"test.patch"),testp);
-  fs.writeFileSync(path.join(d,"gold.patch"),goldp);
-  fs.writeFileSync(path.join(d,"manifest.json"),JSON.stringify({
-    id, repo:"fixture/repo"+i, role:"main", stratum:"single-distribution",
-    parent_sha:"p".repeat(40), commit_sha:"c".repeat(40),
-    test_patch_sha256:h(testp), gold_patch_sha256:h(goldp),
-    test_files:["t"+i+".py"], python:"3.11.2", uv:"0.8.17",
-    install_rung:"extras:test", suite_cmd:"python -m pytest -q"
-  },null,1));
-}' "$1" "$2"; }
-CPOOL=$(mktemp -d); mkcounted_pool "$CPOOL" 8
+CPOOL=$(mktemp -d); make_task_pool "$CPOOL" 8 main
 cprint(){ TB_ART_DIR=/nonexistent-artefact TB_COUNTED_POOL_DIR="$CPOOL" TB_COUNTED_FREEZE_TEST="${1:-$CTEST}" node "$CFZ" --print; }
 
 # ---- structure: N primary paired both-arm trajectories + a SEPARATE 22-style budget
@@ -1177,15 +1188,15 @@ done
 diff <(node "$CFZ" --render) ./COUNTED-EXECUTION-MANIFEST.md >/dev/null 2>&1 \
   && ok "the committed counted page is exactly what the frozen manifest renders to" || no "the committed counted page has drifted from the manifest"
 [ "$(node "$CFZ" --bogus >/dev/null 2>&1; echo $?)" = 5 ] && ok "an unknown counted mode is a usage error (exit 5)" || no "an unknown mode did not exit 5"
-# The counted manifest is now FROZEN and committed. It must describe the tree exactly:
-# the pool, the execution re-derived from its OWN seeds, the binding set (incl. the
-# counted driver's hash) and the rendered page. The treatment is host-dependent (the
-# 2.10.3 artefact need not be deployed on this runner), so accept an unverifiable
-# treatment; every binding input must still match.
-[ -e ./COUNTED-EXECUTION-MANIFEST.json ] \
-  && [ "$(TB_COUNTED_CHECK_NO_ARTEFACT=1 TB_COUNTED_CHECK_BINDING_ONLY=1 node "$CFZ" --check >/dev/null 2>&1; echo $?)" = 0 ] \
-  && ok "the committed counted manifest is frozen and passes --check (binding + re-derived draw match the tree)" \
-  || no "the committed counted manifest is missing or does not describe the tree"
+# Check all real binding inputs when a private counted payload is present.
+# Public CI checks the archived rendering above and the synthetic bindings.
+if [ -n "$(find pools/counted/tasks -name '*.patch' -print -quit)" ]; then
+  TB_COUNTED_CHECK_NO_ARTEFACT=1 TB_COUNTED_CHECK_BINDING_ONLY=1 node "$CFZ" --check >/dev/null 2>&1 \
+    && ok "the counted manifest matches the supplied payload and bindings" \
+    || no "the counted manifest does not match the supplied payload and bindings"
+else
+  echo "  skip counted payload verification (private patches are absent)"
+fi
 rm -rf "$CPOOL"; rm -f /tmp/tb-cfz-*.json /tmp/tb-cfz-*.md /tmp/tb-cfz-print.json
 
 
@@ -1370,7 +1381,7 @@ echo "== counted driver: the frozen counted order is ENFORCED and RECORDED, not 
 # hermetic, fast and credential-free — exactly as the counted-freeze section above.
 # A real-manifest smoke at the end proves the absolute 264/110/22 pre-flight.
 CDRV=./counted-drive.sh
-CDPOOL=$(mktemp -d); mkcounted_pool "$CDPOOL" 8
+CDPOOL=$(mktemp -d); make_task_pool "$CDPOOL" 8 main
 # freeze the synthetic manifest + its rendered page to a temp path (NEVER the real
 # committed path, which the freeze seams refuse).
 CDM=$(mktemp /tmp/tb-cdm-XXXX.json)
@@ -1614,21 +1625,19 @@ TB_COUNTED_MANIFEST="$EDM" TB_ART_DIR=/nonexistent-artefact TB_COUNTED_POOL_DIR=
 [ "$(ede --acknowledge-drift >/dev/null 2>&1; echo $?)" = 2 ] && ok "counted binding drift can NEVER be acknowledged away" || no "counted binding drift was acknowledgeable"
 rm -f "$EDM" "${EDM%.json}.md"; rm -rf "$L"
 
-# the REAL registration: the absolute 264/110/22 pre-flight passes on the real
-# derived counted manifest, and execution_ready is satisfied (the driver is pinned).
-# One cheap --check (no draining): proves the driver enforces AND accepts the frozen
-# counted scale, which the synthetic fixture (n_primary=8) cannot exercise.
+# Exercise the absolute 264/110/22 pre-flight with the registered defaults
+# and a full-size synthetic pool. Only the input directory is substituted.
 L=$(mkcdstub); RCM=$(mktemp /tmp/tb-cdm-XXXX.json)
-TB_ART_DIR=/nonexistent-artefact node "$CFZ" --print > "$RCM" 2>/dev/null
-TB_COUNTED_MANIFEST="$RCM" TB_ART_DIR=/nonexistent-artefact node "$CFZ" --render > "${RCM%.json}.md" 2>/dev/null
+FULL_POOL=$(mktemp -d); make_task_pool "$FULL_POOL" 110 main
+TB_COUNTED_POOL_DIR="$FULL_POOL" TB_ART_DIR=/nonexistent-artefact node "$CFZ" --print > "$RCM" 2>/dev/null
+TB_COUNTED_MANIFEST="$RCM" node "$CFZ" --render > "${RCM%.json}.md" 2>/dev/null
 out=$(env TB_ART_DIR=/nonexistent-artefact TB_COUNTED_CHECK_NO_ARTEFACT=1 TB_COUNTED_CHECK_BINDING_ONLY=1 \
-  TB_COUNTED_MANIFEST="$RCM" TB_COUNTED_RUNS="$L/runs" TB_COUNTED_RUNNER="$L/stub-runner.sh" $CDRV --check 2>&1); rc=$?
+  TB_COUNTED_POOL_DIR="$FULL_POOL" TB_COUNTED_MANIFEST="$RCM" TB_COUNTED_RUNS="$L/runs" \
+  TB_COUNTED_RUNNER="$L/stub-runner.sh" $CDRV --check 2>&1); rc=$?
 { [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'trajectories=264 (primary 220 + duplicate 44)'; } \
-  && ok "the REAL counted manifest passes the driver's absolute 264/110/22 pre-flight and is execution_ready" \
-  || no "the real counted manifest failed the driver pre-flight (rc=$rc)"
-# and a wrong-scale manifest (no test seam) is rejected as not-the-counted-round.
-node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1]));fs.writeFileSync(process.argv[1],JSON.stringify(m,null,1))' "$RCM"
-rm -f "$RCM" "${RCM%.json}.md"; rm -rf "$L"
+  && ok "a full-size counted manifest passes the driver's 264/110/22 pre-flight" \
+  || no "the full-size counted manifest failed the driver pre-flight (rc=$rc)"
+rm -f "$RCM" "${RCM%.json}.md"; rm -rf "$L" "$FULL_POOL"
 # The counted manifest is frozen and committed; the driver's binding target now
 # exists. It must be execution_ready and bind THIS counted-drive.sh by hash.
 [ -e ./COUNTED-EXECUTION-MANIFEST.json ] \

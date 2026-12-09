@@ -45,6 +45,25 @@ export function trustedGitEnv(): NodeJS.ProcessEnv {
   return { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
 }
 
+// The gate consumes a unified patch with Git's standard prefixes and line markers.
+export const PATCH_ARGS = [
+  '-c', 'core.fsmonitor=false',
+  '-c', 'diff.suppressBlankEmpty=false',
+  'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--text',
+  '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--line-prefix=',
+  '--output-indicator-new=+', '--output-indicator-old=-', '--output-indicator-context= ',
+  '--unified=3', '--inter-hunk-context=0', '--diff-algorithm=myers', '--indent-heuristic',
+  '--ignore-submodules=none', '--submodule=short', '-O/dev/null',
+];
+
+export function patchGitEnv(): NodeJS.ProcessEnv {
+  const env = trustedGitEnv();
+  for (const name of ['GIT_EXTERNAL_DIFF', 'GIT_DIFF_OPTS', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT']) {
+    delete env[name];
+  }
+  return env;
+}
+
 function gitPathOf(cwd: string, rel: string): string {
   try {
     const d = execFileSync('git', ['rev-parse', '--git-path', rel], {

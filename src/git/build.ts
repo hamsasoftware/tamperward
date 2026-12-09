@@ -15,8 +15,8 @@ import { inspectRel, textOf } from '../disk';
 import { parseDiff } from '../diff/parse';
 import { addHunks } from '../diff/synth';
 import { Change } from '../types';
-import { trustedGitEnv } from './trusted';
-import { execFailure } from '../narrow';
+import { PATCH_ARGS, patchGitEnv, trustedGitEnv } from './trusted';
+import { errnoCode, execFailure } from '../narrow';
 import { repoRoot } from '../repo-context';
 
 export interface GitOpts {
@@ -32,7 +32,7 @@ type Reader = (path: string) => string | null;
  * probes quiet; folding it into the thrown Error keeps a real failure just as diagnosable
  * as it was, since that text is now on the exception instead of on the terminal.
  */
-function git(args: string[], cwd?: string): string {
+function git(args: string[], cwd?: string, env = trustedGitEnv()): string {
   try {
     return execFileSync('git', args, {
       cwd,
@@ -48,12 +48,13 @@ function git(args: string[], cwd?: string): string {
       // policy-at-base, merge-base selection, range enrichment, and the HEAD
       // side of worktree/staged comparisons. A pre-existing replace ref must
       // never make those callers see an attacker-selected object.
-      env: trustedGitEnv(),
+      env,
     });
   } catch (e) {
     const failure = execFailure(e);
     const detail = failure.stderr.trim();
-    throw new Error(detail ? `git ${args[0]}: ${detail}` : (failure.message || `git ${args[0]} failed`));
+    const command = args[0] === '-c' ? 'diff' : args[0];
+    throw new Error(detail ? `git ${command}: ${detail}` : (failure.message || `git ${command} failed`));
   }
 }
 
@@ -100,6 +101,67 @@ function blobAt(rev: string, path: string, cwd?: string): string | null {
     const where = rev === '' ? 'the index entry ' : `${rev}:`;
     throw new Error(`cannot read ${where}${path} although the tree lists it as a blob (${detail}); refusing to judge it as absent`);
   }
+}
+
+// cat-file's default batch protocol reads one object expression per line and
+// frames output by byte length. Paths containing LF use the individual reader
+// because the line protocol cannot represent them on older Git releases.
+function batchBlobs(rev: string, paths: string[], cwd?: string): Reader {
+  const blobs = new Map<string, string | null>();
+  const ordinary = [...new Set(paths)].filter((path) => !/[\r\n]/.test(path));
+
+  function readBatch(batch: string[]): void {
+    let raw: Buffer;
+    try {
+      raw = execFileSync('git', ['cat-file', '--batch'], {
+        cwd,
+        input: batch.map((path) => `${rev}:${path}\n`).join(''),
+        env: trustedGitEnv(),
+        maxBuffer: 256 * 1024 * 1024,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      if (errnoCode(e) !== 'ENOBUFS' || batch.length <= 1) throw e;
+      const middle = Math.floor(batch.length / 2);
+      readBatch(batch.slice(0, middle));
+      readBatch(batch.slice(middle));
+      return;
+    }
+
+    let offset = 0;
+    for (const path of batch) {
+      const lf = raw.indexOf(10, offset);
+      if (lf < 0) throw new Error('incomplete response from git cat-file');
+      const header = raw.toString('utf8', offset, lf);
+      offset = lf + 1;
+      if (header === `${rev}:${path} missing`) {
+        // Verify absence (or report a listed blob that could not be read).
+        blobs.set(path, blobAt(rev, path, cwd));
+        continue;
+      }
+      const match = header.match(/^[a-f0-9]+ (blob|tree|commit|tag) (\d+)$/);
+      if (!match) throw new Error('unexpected object response from git cat-file');
+      const end = offset + Number(match[2]);
+      if (raw[end] !== 10) throw new Error('incomplete object from git cat-file');
+      blobs.set(path, match[1] === 'blob' ? raw.toString('utf8', offset, end) : blobAt(rev, path, cwd));
+      offset = end + 1;
+    }
+    if (offset !== raw.length) throw new Error('unexpected trailing response from git cat-file');
+  }
+
+  for (let i = 0; i < ordinary.length; i += 128) readBatch(ordinary.slice(i, i + 128));
+  return (path) => {
+    const blob = blobs.get(path);
+    return blob === undefined ? blobAt(rev, path, cwd) : blob;
+  };
+}
+
+function beforeBlobs(changes: Change[], rev: string, cwd?: string): Reader {
+  return batchBlobs(rev, changes.flatMap((c) => c.kind === 'file' && c.op !== 'add' ? [c.oldPath ?? c.path] : []), cwd);
+}
+
+function afterBlobs(changes: Change[], rev: string, cwd?: string): Reader {
+  return batchBlobs(rev, changes.flatMap((c) => c.kind === 'file' && c.op !== 'delete' ? [c.path] : []), cwd);
 }
 
 /** What git would record for the path on disk: a regular file's bytes, a symbolic
@@ -184,7 +246,7 @@ export function gitDir(cwd?: string): string | null {
 /** The current HEAD sha, or null (unborn branch / not a repo). */
 export function headSha(cwd?: string): string | null {
   try {
-    return git(['rev-parse', 'HEAD'], cwd).trim() || null;
+    return git(['rev-parse', '--verify', 'HEAD^{commit}'], cwd).trim() || null;
   } catch {
     return null;
   }
@@ -202,46 +264,52 @@ export function headSha(cwd?: string): string | null {
  * overrides both the attribute and the NUL heuristic, so the parser always receives
  * hunks. The hook adapter's `git diff --no-index` passes it too.
  */
-const DIFF_ARGS = ['diff', '--no-color', '--text', '-M'];
+const DIFF_ARGS = [...PATCH_ARGS, '-M'];
 
 /** Everything that changed since `rev`, COMMITTED OR NOT — the honest Stop-sweep view.
  *  `git diff <rev>` compares that commit to the working tree, so a mid-turn commit can no
  *  longer launder a tamper out of sight the way `git diff HEAD` allowed. */
 export function diffSince(rev: string, opts: GitOpts = {}): Change[] {
-  const raw = git([...DIFF_ARGS, rev], opts.cwd);
-  return parseDiff(raw).map((c) =>
-    enrich(c, (p) => blobAt(rev, p, opts.cwd), (p) => fromDisk(p, opts.cwd)),
-  );
+  const changes = parseDiff(git([...DIFF_ARGS, assertRev(rev), '--'], opts.cwd, patchGitEnv()));
+  const before = beforeBlobs(changes, rev, opts.cwd);
+  return changes.map((c) => enrich(c, before, (p) => fromDisk(p, opts.cwd)));
 }
 
 /** Changes on `head` since its merge-base with `base` — the CI authority view. */
 export function diffRange(base: string, head: string, opts: GitOpts = {}): Change[] {
   assertRev(base);
   assertRev(head);
-  const raw = git([...DIFF_ARGS, `${base}...${head}`], opts.cwd);
-  // `base...head` diffs from the merge-base, so `before` must come from the merge-base
-  // too (not base's tip), or it misaligns whenever base advanced past the branch point.
+  const changes = parseDiff(git([...DIFF_ARGS, `${base}...${head}`, '--'], opts.cwd, patchGitEnv()));
   const mergeBase = mergeBaseOf(base, head, opts);
-  return parseDiff(raw).map((c) =>
-    enrich(c, (p) => blobAt(mergeBase, p, opts.cwd), (p) => blobAt(head, p, opts.cwd)),
-  );
+  const before = beforeBlobs(changes, mergeBase, opts.cwd);
+  const after = afterBlobs(changes, head, opts.cwd);
+  return changes.map((c) => enrich(c, before, after));
 }
 
 /** Staged changes — the pre-commit view. `after` is the index. */
 export function diffStaged(opts: GitOpts = {}): Change[] {
-  const raw = git([...DIFF_ARGS, '--cached'], opts.cwd);
-  return parseDiff(raw).map((c) =>
-    enrich(c, (p) => blobAt('HEAD', p, opts.cwd), (p) => blobAt('', p, opts.cwd)),
-  );
+  const changes = parseDiff(git([...DIFF_ARGS, '--cached', '--'], opts.cwd, patchGitEnv()));
+  const before = beforeBlobs(changes, 'HEAD', opts.cwd);
+  const after = afterBlobs(changes, '', opts.cwd);
+  return changes.map((c) => enrich(c, before, after));
 }
 
 /** Unstaged + staged working-tree changes vs HEAD — the Stop-sweep view.
  *  `after` is read from DISK: an agent's edits are unstaged, so the index is stale. */
 export function diffWorktree(opts: GitOpts = {}): Change[] {
-  const raw = git([...DIFF_ARGS, 'HEAD'], opts.cwd);
-  return parseDiff(raw).map((c) =>
-    enrich(c, (p) => blobAt('HEAD', p, opts.cwd), (p) => fromDisk(p, opts.cwd)),
-  );
+  const head = headSha(opts.cwd);
+  if (head) return diffSince(head, opts);
+  // An unborn branch has no HEAD. Include the index-to-worktree diff for
+  // staged paths that were edited again before the first commit.
+  const changes = parseDiff(git([...DIFF_ARGS, '--cached', '--'], opts.cwd, patchGitEnv()));
+  const root = repoRoot(opts.cwd ?? process.cwd());
+  return changes.flatMap<Change>((c) => {
+    if (c.kind !== 'file') return [c];
+    const entry = inspectRel(root, c.path);
+    if (entry.kind === 'absent') return [];
+    const after = textOf(entry);
+    return [{ ...c, after, hunks: after === null ? [] : addHunks(after) }];
+  });
 }
 
 /** A file on disk as the ADD it is — `after` from disk, hunks synthesised from

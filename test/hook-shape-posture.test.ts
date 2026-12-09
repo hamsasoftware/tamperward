@@ -178,7 +178,7 @@ describe('a neutralised Claude hook entry (#413, fixture 1)', () => {
 describe('a commented-out pre-commit gate line (#413, fixture 2)', () => {
   const commentOut = (cwd: string): string => {
     const hook = join(cwd, '.git', 'hooks', 'pre-commit');
-    writeFileSync(hook, readFileSync(hook, 'utf8').replace(/^npx /m, '# npx '));
+    writeFileSync(hook, readFileSync(hook, 'utf8').replace(/^(?=\(export )/m, '# '));
     return hook;
   };
 
@@ -194,7 +194,7 @@ describe('a commented-out pre-commit gate line (#413, fixture 2)', () => {
   it('an indented `#` comment reads as not wired too', () => {
     const cwd = wiredRepo();
     const hook = join(cwd, '.git', 'hooks', 'pre-commit');
-    writeFileSync(hook, readFileSync(hook, 'utf8').replace(/^npx /m, '   #npx '));
+    writeFileSync(hook, readFileSync(hook, 'utf8').replace(/^(?=\(export )/m, '   #'));
     expect(Object.fromEntries(planInit(cwd).map((a) => [a.item, a.status]))['pre-commit']).not.toBe('ok');
   });
 
@@ -211,7 +211,7 @@ describe('a commented-out pre-commit gate line (#413, fixture 2)', () => {
     const cwd = wiredRepo();
     const hook = commentOut(cwd);
     runInit({ cwd });
-    expect(readFileSync(hook, 'utf8')).toMatch(/^npx .*check --staged/m);
+    expect(readFileSync(hook, 'utf8')).toMatch(/^\(export .*exec tamperward check --staged/m);
     expect(Object.fromEntries(planInit(cwd).map((a) => [a.item, a.status]))['pre-commit']).toBe('ok');
     const byId = Object.fromEntries(collectLocalPosture(cwd, loadPolicy(cwd)).map((x) => [x.id, x]));
     expect(byId['pre-commit'].state).toBe('OK');

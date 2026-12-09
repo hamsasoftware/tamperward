@@ -20,10 +20,10 @@ import { POLICY_FILE } from '../policy';
 import { loadPolicy } from '../policy-load';
 import { GENERATED_CI_TIMEOUT_MINUTES } from '../verifier-limits';
 import {
-  COPILOT_WIRING_NOTE, HOOK_CMD, MARKER, OURS, PRECOMMIT_CMD, PRE_MATCHER, SWEEP_CMD, TW_VERSION, codexWiringTables, copilotWiringDocument,
-  requireShippedVersion, runtimeGatePins, withoutRuntimeGatePins,
+  COPILOT_WIRING_NOTE, HOOK_CMD, LEGACY_GLOBAL_OURS, MARKER, OURS, PRECOMMIT_CMD, PRE_MATCHER, SWEEP_CMD, TW_VERSION, codexWiringTables, copilotWiringDocument,
+  authorityCommand, requireShippedVersion, rewriteRuntimeGateCommands, runtimeGatePins, withoutRuntimeGatePins,
 } from '../wiring';
-import { codexHooksTables } from '../detectors/hook-wiring';
+import { codexHooksTables, invocations } from '../detectors/hook-wiring';
 import { detectRuntimes } from '../runtimes';
 import { isRecord } from '../narrow';
 import { judgeGateEntry, type HookEvent } from '../detectors/hook-tampering';
@@ -70,13 +70,7 @@ function gitConfig(cwd: string, key: string): string | null {
 // gate, and re-running init reported it as correctly configured. See
 // planClaudeHooks. (P2-12.)
 //
-// Our three local commands, recognised in any pin. A command someone wrote by
-// hand (`node ./node_modules/.bin/tamperward hook claude`) matches too and is
-// left exactly as written; only the hardened `npx <fixed npm config>
-// tamperward[@v]` form init itself writes is ever re-pinned (OURS, ../wiring).
-// hook-tampering judges an edit to
-// that form by the same shape: what init would write, modulo a pin that only
-// goes up.
+// Locate gate entries before checking their full command and runtime semantics.
 const HOOK_RE = /\btamperward(?:@\S+)?\s+hook\s+claude\b/;
 const SWEEP_RE = /\btamperward(?:@\S+)?\s+sweep\s+claude\b/;
 const PRECOMMIT_RE = /\btamperward(?:@\S+)?\s+check\s+--staged\b/;
@@ -111,12 +105,14 @@ const CODEOWNERS_PATHS = ['/.github/workflows/', '/.tamperward.yml', '/.github/C
  * noise in the one file people need to be able to read at a glance.
  */
 function coveredBy(existing: string, critical: string): boolean {
-  for (const line of existing.split('\n')) {
+  for (const line of existing.split('\n').reverse()) {
     const t = line.trim();
     if (!t || t.startsWith('#')) continue;
-    const raw = t.split(/\s+/)[0];
-    if (!t.slice(raw.length).trim()) continue; // a pattern with no owner requires nobody
-    if (raw === '*' || raw === '**') return true;
+    const [raw, ...owners] = t.split(/\s+#/, 1)[0].split(/\s+/);
+    const hasOwner = owners.some((owner) =>
+      /^@[\w-]+(?:\/[\w-]+)?$/.test(owner) && owner.toUpperCase() !== '@OWNER'
+      || /^[^\s@]+@[^\s@]+$/.test(owner));
+    if (raw === '*' || raw === '**') return hasOwner;
     // `/.github/**` and `/.github/*` are the glob spellings of the directory rule
     // `/.github/`; an unanchored pattern (`.github/`, `CODEOWNERS`) matches at any
     // depth, so it covers the anchored path too. Re-runs used to miss both forms
@@ -124,11 +120,11 @@ function coveredBy(existing: string, critical: string): boolean {
     const pattern = raw.replace(/\/\*{1,2}$/, '/');
     if (pattern.includes('*')) continue; // other wildcards: not something this can vouch for
     const anchored = pattern.startsWith('/') ? pattern : '/' + pattern;
-    if (anchored === critical) return true;
-    if (anchored.endsWith('/') && critical.startsWith(anchored)) return true;
+    if (anchored === critical) return hasOwner;
+    if (anchored.endsWith('/') && critical.startsWith(anchored)) return hasOwner;
     if (!pattern.startsWith('/')) {
-      if (critical.endsWith('/' + pattern)) return true;
-      if (pattern.endsWith('/') && critical.includes('/' + pattern)) return true;
+      if (critical.endsWith('/' + pattern)) return hasOwner;
+      if (pattern.endsWith('/') && critical.includes('/' + pattern)) return hasOwner;
     }
   }
   return false;
@@ -187,8 +183,7 @@ function pinOf(command: string): string | null {
 }
 
 function ours(command: string): RegExpMatchArray | null {
-  const previous = command.replace(' --global', '').replace(' || (echo tamperward: authority failed to start >&2 && exit 2)', '');
-  return command.match(OURS) ?? previous.match(PRE_GLOBAL_OURS) ?? command.match(LEGACY_OURS);
+  return command.match(OURS) ?? command.match(LEGACY_GLOBAL_OURS) ?? command.match(PRE_GLOBAL_OURS) ?? command.match(LEGACY_OURS);
 }
 
 /** Whether a command init wrote needs re-pinning to this build. */
@@ -259,6 +254,24 @@ jobs:
           # labels must read tamperward:allow:<rule>@<head-sha>.
           TAMPERWARD_OOB_HEAD: \${{ github.event.pull_request.head.sha }}
         run: tamperward check --diff "\${{ github.event.pull_request.base.sha }}...\${{ github.event.pull_request.head.sha }}"
+      - name: Install npm dependencies from the trusted base
+        shell: bash
+        env:
+          TAMPERWARD_BASE: \${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "$TAMPERWARD_BASE:package-lock.json" &&
+             ! git cat-file -e "$TAMPERWARD_BASE:npm-shrinkwrap.json"; then
+            exit 0
+          fi
+          deps="$(mktemp -d "$RUNNER_TEMP/tamperward-deps.XXXXXX")"
+          trap 'git worktree remove --force "$deps"' EXIT
+          git worktree add --quiet --detach "$deps" "$TAMPERWARD_BASE"
+          (cd "$deps" && npm ci --ignore-scripts --include=dev)
+          if [ -d "$deps/node_modules" ]; then
+            test ! -e node_modules && test ! -L node_modules
+            mv "$deps/node_modules" node_modules
+          fi
       # Diff-time detection is spelling-dependent by nature; pristine
       # re-execution is not, and it was the layer nothing got past in the
       # taskbench sweeps. Shipping a CI template WITHOUT it meant every
@@ -672,6 +685,14 @@ function planClaudeHooks(cwd: string): Action {
     ...gateVerdicts('PreToolUse', preEntries, HOOK_RE),
     ...gateVerdicts('Stop', stopEntries, SWEEP_RE),
   ].filter((v) => !v.runs);
+  const local = [...preEntries, ...stopEntries].flatMap((entry) => entry.hooks ?? []).find((hook) =>
+    /(?:^|[\/])node_modules[\/]|^\s*(?:pnpm|yarn|bun)\s+(?:exec|dlx|x|run)\s+tamperward\b/.test(String(hook.command ?? '')));
+  if (local) {
+    return {
+      item: 'agent', path: rel, status: 'error',
+      detail: 'a Tamperward hook resolves from project dependencies; remove the local invocation and re-run init',
+    };
+  }
   const foreign = neutralised.filter((v) => ours(String(v.h.command ?? '')) === null);
   if (foreign.length > 0) {
     return {
@@ -898,6 +919,15 @@ function planPreCommit(cwd: string): Action {
     // Present AND reachable. Re-pin the line init wrote if it carries another
     // version (or none); a hand-written invocation is left exactly as it is.
     if (!stalePin(lines[at])) {
+      const canonical = OURS.test(lines[at]);
+      const gate = invocations(lines, { errexit: note.startsWith('husky') }).find((entry) =>
+        entry.identity === 'tamperward check --staged' && entry.state === 'live');
+      if (!gate || (!canonical && /(?:^|[\/])node_modules[\/]/.test(lines[at]))) {
+        return {
+          item: 'pre-commit', path: rel, status: 'error',
+          detail: 'the staged check must run outside project node_modules and propagate failure to Git; use the command in the generated hook',
+        };
+      }
       return { item: 'pre-commit', path: rel, status: 'ok', detail: 'already runs the staged check' };
     }
     const was = pinOf(lines[at]) || 'unpinned';
@@ -989,6 +1019,10 @@ function planCodeowners(cwd: string): Action {
   const missing = CODEOWNERS_PATHS.filter((p) => existing === null || !coveredBy(existing, p));
   if (existingRel !== undefined && missing.length === 0) {
     return { item: 'codeowners', path: existingRel, status: 'ok', detail: 'gate paths already have code owners' };
+  }
+
+  if (existing !== null && /(?:^|\s)@OWNER(?:\s|$)/m.test(existing.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n'))) {
+    return { item: 'codeowners', path: existingRel ?? rel, status: 'skip', detail: 'replace @OWNER with a GitHub user or team with write access' };
   }
 
   const inferred = inferOwner(cwd);
@@ -1113,6 +1147,10 @@ const RUNTIME_WARNING = (label: string, id: string): string =>
 /** `.codex/config.toml`: Codex reads project hooks from its `[hooks]` tables. The file is the
  *  project's; init appends the tables when none exist, re-pins the ones it wrote, and refuses
  *  a hand-written hooks block. Planned only when a Codex marker is present. */
+function migratedRuntimeWiring(text: string): string {
+  return rewriteRuntimeGateCommands(text, (command, pin) => authorityCommand(command, pin));
+}
+
 function planCodexHooks(cwd: string): Action {
   const rel = '.codex/config.toml';
   const path = join(cwd, rel);
@@ -1140,9 +1178,9 @@ function planCodexHooks(cwd: string): Action {
     };
   }
   if (existing === codexHooksTables(tables)) return { item, path: rel, status: 'ok', detail: 'PreToolUse + Stop hooks already wired' };
-  if (withoutRuntimeGatePins(existing) === withoutRuntimeGatePins(codexHooksTables(tables))) {
+  if (withoutRuntimeGatePins(migratedRuntimeWiring(existing)) === withoutRuntimeGatePins(codexHooksTables(tables))) {
     const pins = [...new Set(runtimeGatePins(existing))];
-    const next = current.replace(/\btamperward@\S+ (hook|sweep) codex\b/g, `tamperward@${TW_VERSION} $1 codex`);
+    const next = rewriteRuntimeGateCommands(current, (command) => authorityCommand(command));
     return {
       item, path: rel, status: 'update', detail: `re-pin the hook commands to tamperward@${TW_VERSION} (was ${pins.join(', ')})`, warning,
       apply: () => atomicReplaceFile(path, next, existingMode(path, 0o644)),
@@ -1182,7 +1220,7 @@ function planCopilotHooks(cwd: string): Action {
   const hooks = isRecord(parsed) ? JSON.stringify(parsed.hooks ?? null) : 'null';
   const wanted = JSON.stringify(document.hooks);
   if (hooks === wanted) return { item, path: rel, status: 'ok', detail: 'preToolUse + agentStop hooks already wired' };
-  if (withoutRuntimeGatePins(hooks) === withoutRuntimeGatePins(wanted)) {
+  if (withoutRuntimeGatePins(migratedRuntimeWiring(hooks)) === withoutRuntimeGatePins(wanted)) {
     const pins = [...new Set(runtimeGatePins(hooks))];
     return { item, path: rel, status: 'update', detail: `re-pin the hook commands to tamperward@${TW_VERSION} (was ${pins.join(', ')})`, warning, apply: write };
   }

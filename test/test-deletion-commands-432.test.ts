@@ -6,6 +6,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { defaultPolicy } from '../src/policy';
+import { evaluate } from '../src/engine';
+import { expandBraces } from '../src/detectors/command';
 import { testDeletion } from '../src/detectors/test-deletion';
 import { hookTampering } from '../src/detectors/hook-tampering';
 import type { CommandChange } from '../src/types';
@@ -67,6 +69,22 @@ describe('#432 · command spellings that remove or overwrite a spec block', () =
     'echo > test/a.test.ts',
   ])('blocks: %s', (c) => {
     expect(td(c), c).toMatch(/^block: Test removed via shell/);
+  });
+
+  it('keeps ordinary brace choices in their shell order', () => {
+    expect(expandBraces('test/{a,b}.{spec}.{ts,js}')).toEqual([
+      'test/a.spec.ts', 'test/a.spec.js', 'test/b.spec.ts', 'test/b.spec.js',
+    ]);
+  });
+
+  it('blocks when command expansion exceeds the analysis limit', () => {
+    const raw = 'rm test/' + '{a,b}'.repeat(20) + '.test.ts';
+    const findings = evaluate([cmd(raw)], P, [testDeletion], 'tool-call', ctx);
+    expect(findings).toEqual([expect.objectContaining({
+      rule: 'detector-error',
+      severity: 'block',
+      evidence: expect.stringContaining('brace expansion exceeds'),
+    })]);
   });
 
   it('names the spelling in the message', () => {

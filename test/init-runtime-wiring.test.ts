@@ -54,8 +54,8 @@ describe('init writes the Codex hook wiring for a detected Codex runtime', () =>
     a?.apply?.();
     const toml = readFileSync(join(d, CODEX), 'utf8');
     expect(toml).toMatch(/^\[hooks\]$/m);
-    expect(toml).toMatch(/^\[\[hooks\.PreToolUse\]\]\nmatcher = "\*"\n\[\[hooks\.PreToolUse\.hooks\]\]\ntype = "command"\ncommand = ".*tamperward@\S+ hook codex/m);
-    expect(toml).toMatch(/^\[\[hooks\.Stop\]\]\n\[\[hooks\.Stop\.hooks\]\]\ntype = "command"\ncommand = ".*tamperward@\S+ sweep codex/m);
+    expect(toml).toMatch(/^\[\[hooks\.PreToolUse\]\]\nmatcher = "\*"\n\[\[hooks\.PreToolUse\.hooks\]\]\ntype = "command"\ncommand = ".*--package=tamperward@\S+ .*exec tamperward hook codex/m);
+    expect(toml).toMatch(/^\[\[hooks\.Stop\]\]\n\[\[hooks\.Stop\.hooks\]\]\ntype = "command"\ncommand = ".*--package=tamperward@\S+ .*exec tamperward sweep codex/m);
     expect(toml).toContain(PIN);
     expect(toml).toMatch(/^# tamperward: experimental/m);
     expect(row(d, 'codex-hooks')).toMatchObject({ status: 'ok' });
@@ -68,7 +68,7 @@ describe('init writes the Codex hook wiring for a detected Codex runtime', () =>
     a?.apply?.();
     const toml = readFileSync(join(d, CODEX), 'utf8');
     expect(toml.startsWith('model = "gpt-5"\napproval_policy = "never"\n')).toBe(true);
-    expect(toml).toContain(`${PIN} hook codex`);
+    expect(toml).toContain('exec tamperward hook codex');
     expect(row(d, 'codex-hooks')).toMatchObject({ status: 'ok' });
   });
 
@@ -119,8 +119,8 @@ describe('init writes the Copilot CLI hook wiring for a detected Copilot runtime
     a?.apply?.();
     const doc = read(d);
     expect(doc.version).toBe(1);
-    expect(doc.hooks.preToolUse).toEqual([{ type: 'command', command: expect.stringContaining(`${PIN} hook copilot`), timeout: 60 }]);
-    expect(doc.hooks.agentStop).toEqual([{ type: 'command', command: expect.stringContaining(`${PIN} sweep copilot`), timeout: 60 }]);
+    expect(doc.hooks.preToolUse).toEqual([{ type: 'command', command: expect.stringContaining('exec tamperward hook copilot'), timeout: 60 }]);
+    expect(doc.hooks.agentStop).toEqual([{ type: 'command', command: expect.stringContaining('exec tamperward sweep copilot'), timeout: 60 }]);
     expect(row(d, 'copilot-hooks')).toMatchObject({ status: 'ok' });
   });
 

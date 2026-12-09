@@ -996,7 +996,9 @@ export const hookTampering: Detector = {
           const beforePin = c.before != null && c.after != null ? initScriptPin(c.before) : null;
           if (beforePin !== null && c.after != null) {
             const afterPin = initScriptPin(c.after);
-            const kept = afterPin !== null && (beforePin === '' ? afterPin === '' || PLAIN_SEMVER.test(afterPin) : pinNotBelow(afterPin, beforePin));
+            const modernBefore = c.before?.split('\n').some((line) => OURS.test(line));
+            const modernAfter = c.after.split('\n').some((line) => OURS.test(line));
+            const kept = afterPin !== null && (!modernBefore || modernAfter) && (beforePin === '' ? afterPin === '' || PLAIN_SEMVER.test(afterPin) : pinNotBelow(afterPin, beforePin));
             if (!kept) {
               out.push(
                 makeFinding(RULE, policy, {
