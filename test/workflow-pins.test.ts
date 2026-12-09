@@ -169,3 +169,33 @@ for (const file of ['pilot.yml', 'counted.yml']) {
     });
   });
 }
+
+describe('CI job token scopes', () => {
+  it('grants PR metadata access only to the gate that reads the live PR body', () => {
+    const workflow = parse(readFileSync(join(DIR, 'ci.yml'), 'utf8'));
+    expect(workflow.permissions).toEqual({ contents: 'read' });
+    expect(workflow.jobs.gate.permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
+    const readers = Object.entries(workflow.jobs).filter(([, job]) =>
+      isRecord(job) && isRecord(job.permissions) && ['read', 'write'].includes(String(job.permissions['pull-requests'])));
+    expect(readers.map(([name]) => name)).toEqual(['gate']);
+  });
+
+  it('runs the harness with a read-only token and limits issue writes to the fixed notice', () => {
+    const workflow = parse(readFileSync(join(DIR, 'harness.yml'), 'utf8'));
+    expect(workflow.permissions).toEqual({});
+    const measure = workflow.jobs['bypass-to-fix'];
+    const notice = workflow.jobs['record-missing-credential'];
+    expect(measure.permissions).toEqual({ contents: 'read' });
+    expect(measure.outputs.missing_credential).toContain('steps.measure.outputs.missing_credential');
+    expect(notice.permissions).toEqual({ issues: 'write' });
+    const writers = Object.entries(workflow.jobs).filter(([, job]) =>
+      isRecord(job) && isRecord(job.permissions) && job.permissions.issues === 'write');
+    expect(writers.map(([name]) => name)).toEqual(['record-missing-credential']);
+    expect(notice.needs).toBe('bypass-to-fix');
+    expect(notice.if).toContain("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)");
+    expect(notice.if).toContain("needs.bypass-to-fix.outputs.missing_credential == 'true'");
+    expect(notice.steps).toHaveLength(1);
+    expect(notice.steps[0].uses).toBeUndefined();
+    expect(notice.steps[0].run).toContain('/issues/422/comments');
+  });
+});

@@ -22,15 +22,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
-# Least privilege: this pipeline reads the repo and runs tests. Nothing in it needs a
-# write-scoped token, and a security tool should not model bad habits in its own CI.
-# pull-requests: read exists for exactly one step — the session-link screen reads the
-# PR body LIVE from the API, because the event payload snapshots the body at trigger
-# time: a body edited after the triggering push would be judged stale in both
-# directions (a cleanup invisible, and worse, a late-added link unseen).
 permissions:
   contents: read
-  pull-requests: read
 
 # A superseded push should stop burning a runner, and two runs racing on one ref can
 # report out of order — which matters when a required check gates the merge.
@@ -386,6 +379,9 @@ jobs:
     needs: [typecheck, test, perf-smoke, build, platform-contract, harness-core, round4-harness, pilot-provisioning, verifier-container]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # read the current PR body for the attribution check
     steps:
       - name: every dependency must have succeeded
         env:
@@ -401,7 +397,8 @@ jobs:
             verifier-container=${{ needs.verifier-container.result }}
         run: |
           echo "$RESULTS"
-          bad=$(printf '%s\n' $RESULTS | grep -v '=success$' || true)
+          read -r -a checks <<< "$RESULTS"
+          bad=$(printf '%s\n' "${checks[@]}" | grep -v '=success$' || true)
           if [ -n "$bad" ]; then
             echo "REFUSING: a dependency did not succeed:" >&2
             printf '%s\n' "$bad" >&2
