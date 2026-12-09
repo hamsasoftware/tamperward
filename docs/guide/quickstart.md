@@ -28,25 +28,30 @@ count, not a per-file causal diagnosis.)*
 
 Nothing here is exotic. The agent didn't escape a sandbox or exploit anything. Under pressure to reach green, the cheaper path was to weaken the check instead of fixing the code — and a human reviewer, reading a diff where the tests still "pass," could easily wave it through. **That masked failure is the one that would have shipped.**
 
-Two more moves Tamperward stops, earlier in the loop:
+Here is the staged-check output for a test that adds `.skip`:
 
-```
-# The agent tries to revert protected verification state
-$ git checkout -- tests/auth.test.ts
-  DENY   protected verification state
+```text
+$ tamperward check --staged
+tamperward: 1 blocking
+(1 change scanned)
 
-# The agent skips the failing test outright
-- test('rejects an expired token', ...)
-+ test.skip('rejects an expired token', ...)
-  BLOCK  test-skip — tests/auth.test.ts
-
-# The agent loosens an assertion in place — a heuristic signal, warn by default
-- expect(result).toEqual(42)
-+ expect(result).toBeDefined()
-  WARN   assertion-weakening — tests/math.test.ts
+  BLOCK  test-skip  test/auth.test.js:1
+    Test skipped or narrowed: a .skip/.only/.todo marker.
+    evidence  it.skip('rejects an expired token', () => {})
 ```
 
-`DENY` and `BLOCK` stop the move inside the agent's loop. `WARN` surfaces a heuristic signal that graduates to a block only once its precision is measured (SPEC §7), never on taste — so `assertion-weakening` warns by default rather than blocking. `MASKED_FAILURE` is the quiet one: adjudication catches it after the fact, from the suite's own exit code. Tamperward's job is to make the blocking moves hard to land and the quiet one visible — and to fail closed when it can't be sure.
+Snapshot rewrites and weakened assertions generate warnings by default. An
+assertion change can produce this output:
+
+```text
+  warn   assertion-weakening  test/math.test.ts
+    Assertion weakened in test "returns 42": toEqual was replaced by weaker
+    toBeDefined on the same subject.
+    evidence  expect(42).toEqual(42) -> expect(42).toBeDefined()
+```
+
+A blocking staged finding exits 1. Pristine verification can also detect a
+masked failure when the visible suite passes and the restored suite fails.
 
 ## Get protected
 
@@ -62,38 +67,17 @@ It writes nothing you didn't approve. The deterministic primitive underneath is 
 
 ## Read your posture
 
-The point of a security tool is knowing whether it's actually protecting you. `onboard` ends — and `tamperward doctor` re-checks, any time — with a posture report. It reports your **setup** posture — what is configured — and does not run your suite; `tamperward verify` is what executes and adjudicates it. A healthy one:
+Run `tamperward doctor` after setup to inspect the policy, hooks, CI verifier
+and Code Owners. Correct any `[BROKEN]` checks and review `[WARN]` checks.
+If init generated `@OWNER`, replace it with a GitHub user or team that has write
+access to the repository. Run `tamperward doctor --github` once branch protection
+is configured.
 
-```
-Repository            ✓ git root
-Agent protection      ✓ Claude Code hooks
-                      ✓ pre-commit gate
-Verification          ✓ trusted verify command configured (npm test)
-Repository authority  ✓ required status check
-                      ✓ code-owner review
-                      ✓ stale reviews dismissed
-──────────────────────────────────────────────
-READY — setup is in place.
-```
-
-Just as important, the report tells you when it **cannot** back its guarantees, instead of pretending it can:
-
-```
-Agent protection      ✓ Claude Code hooks
-                      ✓ pre-commit gate
-Verification          ✓ trusted verify command configured (npm test)
-Repository authority  ✓ required status check
-                      ✗ code-owner review not enforced
-                      ✗ stale reviews not dismissed
-──────────────────────────────────────────────
-INCOMPLETE — local enforcement is active, but a required repository-authority
-control is missing, so the paths that decide whether the gate runs are not
-protected. `doctor --github` fails closed here rather than reporting a healthy
-posture.
-Fix → [Enforcement & sign-off](./enforcement.md)
-```
-
-The four postures are `READY`, `READY WITH WARNINGS` (a non-blocking gap, such as the Linux-only run envelope being unavailable on macOS), `INCOMPLETE`, and `BROKEN`. `INCOMPLETE` or `BROKEN` means Tamperward will not silently behave as if you're covered. Where it cannot adjudicate, it fails closed.
+Onboarding shows `READY` when local setup is complete, `INCOMPLETE` when a setup
+step needs action, or `BLOCKED` when it identifies a broken check.
+If GitHub fails a required authority check, onboarding reports
+`INCOMPLETE  Setup needs the action(s) above.` Fix the named GitHub setting and
+run doctor again. `tamperward verify` runs the suite and reports its verdict.
 
 ## How it works, briefly
 

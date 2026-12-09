@@ -29,7 +29,7 @@ function repo(): string {
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 const pre = (cwd: string) => planInit(cwd).find((a) => a.item === 'pre-commit')!;
 const applyAll = (cwd: string) => { for (const a of planInit(cwd)) a.apply?.(); };
-const GATE = /tamperward@\S+ check --staged/;
+const GATE = /--package=tamperward@\S+ .*exec tamperward check --staged/;
 
 function captured(fn: () => number): { code: number; out: string } {
   let out = '';
@@ -185,7 +185,7 @@ describe('D-4: the gate is inserted where it will run', () => {
     a.apply!();
     const src = readFileSync(join(d, '.git/hooks/pre-commit'), 'utf8');
     expect(src.search(GATE)).toBeLessThan(src.indexOf('exec npx lint-staged'));
-    expect(src.match(/tamperward/g)).toHaveLength(2); // marker + command, nothing duplicated
+    expect(src.match(/--package=tamperward@/g)).toHaveLength(1); // marker + command, nothing duplicated
     expect(src).not.toContain('@1.0.0'); // re-pinned on the way
     expect(pre(d).status).toBe('ok');
   });

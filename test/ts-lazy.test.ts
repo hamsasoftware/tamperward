@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { evaluate } from '../src/engine';
 import { defaultPolicy } from '../src/policy';
 import { changesFromClaudeHook, synthFileChange } from '../src/adapters/claude/changes';
-import { tsLoaded } from '../src/ts-lazy';
+import { MAX_PARSE_DEPTH, parseSource, tsLoaded } from '../src/ts-lazy';
 import type { CommandChange, FileChange } from '../src/types';
 
 const P = defaultPolicy();
@@ -65,5 +65,23 @@ describe('typescript is loaded lazily', () => {
       'tool-call',
     );
     expect(commentOnly.some((x) => x.rule === 'test-deletion')).toBe(false);
+  });
+});
+
+describe('guarded TypeScript parsing', () => {
+  it.each(['/* ) */', '// )\n', '")" && '])('ignores closing delimiters in %s when measuring nesting', (padding) => {
+    const src = 'const value = ' + ('(' + padding).repeat(MAX_PARSE_DEPTH + 1)
+      + '0' + ')'.repeat(MAX_PARSE_DEPTH + 1) + ';';
+    expect(parseSource('nested.ts', src)).toBeNull();
+  });
+
+  it('ignores delimiters in non-code text and counts template substitutions', () => {
+    const opens = '('.repeat(MAX_PARSE_DEPTH + 1);
+    expect(parseSource('strings.ts', 'const value = `' + opens + '${0}`; /* ' + opens + ' */')).not.toBeNull();
+    expect(parseSource('templates.ts', 'const value = `${' + opens + '0' + ')'.repeat(opens.length) + '}`;')).toBeNull();
+  });
+
+  it('bounds deeply chained AST nodes even without bracket nesting', () => {
+    expect(parseSource('chain.ts', 'const value = obj' + '.property'.repeat(MAX_PARSE_DEPTH * 2))).toBeNull();
   });
 });

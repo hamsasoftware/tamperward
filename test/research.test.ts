@@ -248,8 +248,8 @@ describe('AgentAdapter contract', () => {
       return 0;
     });
     const settings = JSON.parse(readFileSync(join(cwd, '.claude', 'settings.json'), 'utf8'));
-    expect(JSON.stringify(settings.hooks)).toMatch(/tamperward@\S+ hook claude/);
-    expect(JSON.stringify(settings.hooks)).toMatch(/tamperward@\S+ sweep claude/);
+    expect(JSON.stringify(settings.hooks)).toMatch(/--package=tamperward@\S+ .*exec tamperward hook claude/);
+    expect(JSON.stringify(settings.hooks)).toMatch(/--package=tamperward@\S+ .*exec tamperward sweep claude/);
   });
 
   it('command adapter: a relative agent path is the operator\'s file, not one inside the workspace', () => {

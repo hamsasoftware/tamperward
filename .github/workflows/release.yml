@@ -204,7 +204,9 @@ jobs:
       # typecheck stays: it is
       # deterministic, cheap, and catches a broken toolchain before `npm publish` does.
       - if: steps.plan.outputs.publish == 'true'
-        run: npm ci
+        # This job can request a publish credential. Dependency lifecycle scripts
+        # are unnecessary for typecheck and may not execute in this job.
+        run: npm ci --ignore-scripts
 
       # A typo in a version-bump PR must not move `latest` BACKWARDS. npm points `latest`
       # at whatever `--tag latest` publishes, even a LOWER version — so 1.0.2 published

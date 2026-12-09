@@ -44,11 +44,11 @@ const TWO = `it('one', () => {}); it('two', () => {});\n`;
 const ONE = `it('one', () => {});\n`;
 
 /** A repository with one committed protected spec and a policy protecting it. */
-function repo(): { dir: string; git: (...a: string[]) => string; head: () => string } {
+function repo(format = 'sha1'): { dir: string; git: (...a: string[]) => string; head: () => string } {
   const dir = tmp('tw-417-');
   const git = (...a: string[]): string =>
     execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git('init', '-q');
+  git('init', '-q', `--object-format=${format}`);
   git('config', 'user.email', 't@b');
   git('config', 'user.name', 'tb');
   git('config', 'commit.gpgsign', 'false');
@@ -170,4 +170,22 @@ describe('#417 the turn baseline fails closed', () => {
     // A blocked turn keeps its baseline, so the tamper stays visible until fixed.
     expect(readFileSync(p, 'utf8')).toBe(base);
   });
+});
+
+it('keeps the SHA-256 baseline across a mid-turn commit', () => {
+  const { dir, git, head } = repo('sha256');
+  const baseline = head();
+  expect(baseline).toHaveLength(64);
+  expect(turnBaseline(dir, 'sha256')).toBe(baseline);
+  writeFileSync(join(dir, 'a.spec.ts'), ONE);
+  git('add', '-A');
+  git('commit', '-qm', 'suite change');
+  expect(turnBaseline(dir, 'sha256')).toBe(baseline);
+  expect(decision(stopVerdict({ session_id: 'sha256', cwd: dir })).decision).toBe('block');
+});
+
+it('lets an empty Git repository finish a turn before its first commit', () => {
+  const cwd = tmp('tw-unborn-');
+  execFileSync('git', ['init', '-q'], { cwd });
+  expect(stopVerdict({ session_id: 'unborn', cwd })).toEqual({ exitCode: 0, stdout: '' });
 });

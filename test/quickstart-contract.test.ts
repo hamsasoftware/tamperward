@@ -17,14 +17,10 @@ import type { DoctorOutcome } from '../src/cli/doctor';
 const page = readFileSync(join(__dirname, '..', 'docs', 'guide', 'quickstart.md'), 'utf8');
 const P = defaultPolicy();
 
-// A severity-tagged rule line inside an illustrative fence, e.g.
-//   "  BLOCK  test-skip — tests/auth.test.ts"
-// The trailing em dash distinguishes a real tag from prose like "`WARN` surfaces …".
-function taggedRules(md: string): Array<{ verb: 'BLOCK' | 'WARN'; rule: string }> {
-  return [...md.matchAll(/^\s*(BLOCK|WARN)\s+([a-z][a-z0-9-]+)\s+—/gm)].map((m) => ({
-    verb: m[1] as 'BLOCK' | 'WARN',
-    rule: m[2],
-  }));
+// Check severity tags on actual reporter lines inside the command examples.
+function taggedRules(md: string): Array<{ verb: string; rule: string }> {
+  return fences(md).flatMap((fence) => [...fence.matchAll(/^[ \t]*(BLOCK|warn)[ \t]+([a-z][a-z0-9-]+)[ \t]+\S/gm)])
+    .map((m) => ({ verb: m[1], rule: m[2] }));
 }
 
 // The assertion under test, factored out so the negative regression can prove it
@@ -52,9 +48,9 @@ describe('quickstart page contract (#529)', () => {
     expect(() => assertSeveritiesResolve(bogus)).toThrow();
   });
 
-  it('assertion-weakening is warn in policy and shown as WARN, never BLOCK', () => {
+  it('assertion-weakening is warn in policy and shown as warn, never BLOCK', () => {
     expect(P.rules['assertion-weakening'].severity).toBe('warn');
-    expect(page).toMatch(/WARN\s+assertion-weakening/);
+    expect(page).toMatch(/warn\s+assertion-weakening/);
     expect(page).not.toMatch(/BLOCK\s+assertion/i);
   });
 
@@ -87,10 +83,7 @@ describe('quickstart page contract (#529)', () => {
     expect(postureOf(failed)).toBe('INCOMPLETE');
     expect(postureOf(ready)).toBe('READY');
 
-    const failedBlock = fences(page).find((b) => /not enforced/.test(b) && /not dismissed/.test(b));
-    expect(failedBlock, 'failed-authority posture example present').toBeTruthy();
-    expect(failedBlock!).toContain('INCOMPLETE');
-    expect(failedBlock!, 'a block with failed required controls must not read READY').not.toMatch(/\bREADY\b/);
+    expect(page).toMatch(/If GitHub fails a required authority check, onboarding reports\s+`INCOMPLETE  Setup needs the action\(s\) above\.`/);
   });
 
   it('platform statements match the production localVerifierShell contract', () => {

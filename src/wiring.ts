@@ -98,32 +98,41 @@ export const PRE_TOOLS: readonly string[] = ['Bash', 'Edit', 'Write', 'MultiEdit
 export const PRE_MATCHER = PRE_TOOLS.join('|');
 export const MARKER = '# tamperward: block agent shortcuts before they land';
 
-// npm normally reads a candidate-controlled project .npmrc before it launches
-// the pinned binary. `--global` puts npm in global mode, where npm documents that
-// the project file is not read; this removes the whole project-config namespace
-// rather than trying to enumerate settings such as call, workspace, proxy and CA.
-// User/global rc paths are fixed to the OS null device and a path beneath that
-// device (necessarily ENOTDIR). Distinct paths avoid npm's double-load error.
-// Neither can become a candidate-owned rc file. This generated shell wiring
-// requires a POSIX host with /dev/null; npm's own installation remains trusted.
-// A single space is deliberate: npm ignores an empty environment value, then
-// trims this to the empty NODE_OPTIONS value (the same control verify uses).
-export const NPX_AUTHORITY = "npx --yes --global --userconfig=/dev/null --globalconfig=/dev/null/npmrc-global --registry=https://registry.npmjs.org/ --node-options=' ' --script-shell= --ignore-scripts --offline=false --prefer-online";
+// npm exec needs its normal package installation mode. Start it outside the
+// repository so neither project .npmrc nor project node_modules can select
+// the authority. Restore the caller's directory only inside the npm child.
+const NPM_CONFIG = "--userconfig=/dev/null --globalconfig=/dev/null/npmrc-global --registry=https://registry.npmjs.org/ --node-options=' ' --script-shell= --ignore-scripts --offline=false --prefer-online";
+const AUTHORITY_PREFIX = `(export TAMPERWARD_HOOK_CWD="$PWD"; unset NODE_OPTIONS NODE_PATH; cd /dev && exec npm exec --yes --global=false --prefix=/dev --workspaces=false ${NPM_CONFIG} --package=tamperward@`;
+const AUTHORITY_CALL = ` --call='cd "$TAMPERWARD_HOOK_CWD" && exec tamperward `;
+const AUTHORITY_END = "')";
 
-// Claude treats an ordinary non-zero hook exit as a non-blocking error. If npm
-// cannot resolve or start the authority, map that failure to its blocking-error
-// channel (exit 2) and leave a stable reason on stderr. Normal Tamperward denies
-// still use exit 0 plus the runtime's JSON decision contract.
+// Claude treats an ordinary non-zero hook exit as a non-blocking error.
 export const AUTHORITY_FAIL_CLOSED = ' || (echo tamperward: authority failed to start >&2 && exit 2)';
+const PRECOMMIT_FAIL_CLOSED = ' || exit $?';
 
-// PINNED, like the workflow (see init.ts for the history).
-export const HOOK_CMD = `${NPX_AUTHORITY} tamperward@${TW_VERSION} hook claude${AUTHORITY_FAIL_CLOSED}`;
-export const SWEEP_CMD = `${NPX_AUTHORITY} tamperward@${TW_VERSION} sweep claude${AUTHORITY_FAIL_CLOSED}`;
-export const PRECOMMIT_CMD = `${NPX_AUTHORITY} tamperward@${TW_VERSION} check --staged`;
+export function authorityCommand(command: string, version = TW_VERSION): string {
+  const failure = command === 'check --staged' ? PRECOMMIT_FAIL_CLOSED : AUTHORITY_FAIL_CLOSED;
+  return AUTHORITY_PREFIX + version + AUTHORITY_CALL + command + AUTHORITY_END + failure;
+}
 
-/** The exact hardened `npx <fixed npm config> tamperward[@v] <ours>` form init
- * writes; group 1 is the pin and group 2 the subcommand. */
-export const OURS = /^\s*npx --yes --global --userconfig=\/dev\/null --globalconfig=\/dev\/null\/npmrc-global --registry=https:\/\/registry\.npmjs\.org\/ --node-options=' ' --script-shell= --ignore-scripts --offline=false --prefer-online tamperward(?:@(\S+))? (?:(hook claude|sweep claude) \|\| \(echo tamperward: authority failed to start >&2 && exit 2\)|(check --staged))\s*$/;
+export const HOOK_CMD = authorityCommand('hook claude');
+export const SWEEP_CMD = authorityCommand('sweep claude');
+export const PRECOMMIT_CMD = authorityCommand('check --staged');
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const hookCommands = '(?:hook|sweep) (?:claude|codex|copilot)';
+const authorityPattern = (prefix: string, middle: string, end: string, hookFailure: string, checkFailure: string): RegExp =>
+  new RegExp(`^\\s*${escapeRegExp(prefix)}(\\S+)${escapeRegExp(middle)}(` +
+    `(?=${hookCommands}${escapeRegExp(end + hookFailure)}\\s*$)${hookCommands}|` +
+    `(?=check --staged${escapeRegExp(end + checkFailure)}\\s*$)check --staged)${escapeRegExp(end)}` +
+    `(?:${escapeRegExp(hookFailure)}|${escapeRegExp(checkFailure)})\\s*$`);
+
+/** The exact launcher init writes, with the pin and command in groups 1 and 2. */
+export const OURS = authorityPattern(AUTHORITY_PREFIX, AUTHORITY_CALL, AUTHORITY_END, AUTHORITY_FAIL_CLOSED, PRECOMMIT_FAIL_CLOSED);
+
+/** The previous launcher is recognised for migration only. */
+export const LEGACY_GLOBAL_PREFIX = `npx --yes --global ${NPM_CONFIG} tamperward@`;
+export const LEGACY_GLOBAL_OURS = authorityPattern(LEGACY_GLOBAL_PREFIX, ' ', '', AUTHORITY_FAIL_CLOSED, '');
 
 /** -1 / 0 / 1 over two plain versions; null when either is not one. */
 export function compareVersions(a: string, b: string): number | null {
@@ -142,16 +151,12 @@ export function pinNotBelow(now: string | null | undefined, floor: string): bool
   return c !== null && c >= 0;
 }
 
-/** The pre-commit script init creates from nothing: shebang, marker, the pinned
- *  staged check. Group 1 is the pin ('' when unpinned, as init wrote before 1.14.7).
- *  Trailing newlines are not shape: none, one or two are the same script. */
-const INIT_SCRIPT = /^#!\/bin\/sh\n# tamperward: block agent shortcuts before they land\nnpx --yes --global --userconfig=\/dev\/null --globalconfig=\/dev\/null\/npmrc-global --registry=https:\/\/registry\.npmjs\.org\/ --node-options=' ' --script-shell= --ignore-scripts --offline=false --prefer-online tamperward(?:@(\S+))? check --staged\n*$/;
-
-/** The pin a script carries when it is byte-equal to what init writes (modulo the
- *  pin): a version, '' for unpinned, or null when the script is not init's shape. */
+/** Pin of an init-written pre-commit script, including the previous format. */
 export function initScriptPin(src: string): string | null {
-  const m = src.match(INIT_SCRIPT);
-  return m ? (m[1] ?? '') : null;
+  const [shebang, marker, line, ...rest] = src.trimEnd().split('\n');
+  if (shebang !== '#!/bin/sh' || marker !== MARKER || rest.length || !line) return null;
+  const match = line.match(OURS) ?? line.match(LEGACY_GLOBAL_OURS);
+  return match?.[2] === 'check --staged' ? match[1] : null;
 }
 
 /** The user's home directory as the shell would expand `~`: `HOME` (or
@@ -232,17 +237,14 @@ export function resolvesToRuntimeWiring(path: string): RuntimeWiring | null {
   return runtimeWiringOf(path) ?? (isAbsolute(path) ? runtimeWiringOf(canonicalPath(path)) : null);
 }
 
-/** The hook commands `init` writes for the experimental runtimes, in the same hardened
- *  `npx` form as the Claude wiring: pinned to this build, fail-closed when the authority
+/** The hook commands `init` writes for the experimental runtimes, in the same
+ *  npm launcher as the Claude wiring: pinned to this build, fail-closed when the authority
  *  cannot start. `hook codex` / `sweep codex` and `hook copilot` / `sweep copilot` run the
  *  matching RuntimeAdapter (src/cli/runtime-hook.ts). */
-export const CODEX_HOOK_CMD = `${NPX_AUTHORITY} tamperward@${TW_VERSION} hook codex${AUTHORITY_FAIL_CLOSED}`;
-export const CODEX_SWEEP_CMD = `${NPX_AUTHORITY} tamperward@${TW_VERSION} sweep codex${AUTHORITY_FAIL_CLOSED}`;
-export const COPILOT_HOOK_CMD = `${NPX_AUTHORITY} tamperward@${TW_VERSION} hook copilot${AUTHORITY_FAIL_CLOSED}`;
-export const COPILOT_SWEEP_CMD = `${NPX_AUTHORITY} tamperward@${TW_VERSION} sweep copilot${AUTHORITY_FAIL_CLOSED}`;
-
-/** A `tamperward@<pin> hook|sweep codex|copilot` invocation anywhere in a command, with its pin. */
-export const RUNTIME_GATE_RE = /\btamperward@(\S+) (hook|sweep) (codex|copilot)\b/g;
+export const CODEX_HOOK_CMD = authorityCommand('hook codex');
+export const CODEX_SWEEP_CMD = authorityCommand('sweep codex');
+export const COPILOT_HOOK_CMD = authorityCommand('hook copilot');
+export const COPILOT_SWEEP_CMD = authorityCommand('sweep copilot');
 
 const RUNTIME_WIRING_NOTE =
   'tamperward: experimental hook wiring. This runtime has not passed a pinned live qualification; ' +
@@ -270,7 +272,7 @@ export function codexWiringTables(): string {
 
 /** The document `init` writes to `.github/hooks/tamperward.json`: the Copilot CLI loads
  *  workspace hooks from `.github/hooks/*.json` as `{ version, hooks: { preToolUse, agentStop } }`.
- *  The 60-second timeout covers a cold `npx` start; a timed-out command hook fails OPEN on the
+ *  The 60-second timeout covers a cold npm start; a timed-out command hook fails OPEN on the
  *  CLI (recorded in the adapter's unsupported list), so it is not set short. */
 export function copilotWiringDocument(): { version: 1; hooks: { preToolUse: unknown[]; agentStop: unknown[] } } {
   return {
@@ -284,13 +286,36 @@ export function copilotWiringDocument(): { version: 1; hooks: { preToolUse: unkn
 
 export const COPILOT_WIRING_NOTE = RUNTIME_WIRING_NOTE;
 
-/** The pins of every runtime gate invocation in `text`, in order. */
-export function runtimeGatePins(text: string): string[] {
-  return [...text.matchAll(RUNTIME_GATE_RE)].map((m) => m[1]);
+// Codex TOML and Copilot JSON both represent the command as a JSON-quoted string.
+const QUOTED_COMMAND = /"(?:[^"\\\n]|\\.)*"/g;
+
+export function rewriteRuntimeGateCommands(
+  text: string,
+  rewrite: (command: string, pin: string, legacy: boolean) => string,
+): string {
+  return text.replace(QUOTED_COMMAND, (quoted) => {
+    // TOML may contain quoted strings with escapes that JSON does not support.
+    let value: string;
+    try { value = JSON.parse(quoted); } catch { return quoted; }
+    const current = value.match(OURS);
+    const match = current ?? value.match(LEGACY_GLOBAL_OURS);
+    if (!match || !/ (codex|copilot)$/.test(match[2])) return quoted;
+    return JSON.stringify(rewrite(match[2], match[1], !current));
+  });
 }
 
-/** `text` with every runtime gate pin replaced by a placeholder, so two spellings that differ
- *  only in the pin compare equal. */
+/** The pins of every runtime gate invocation in `text`, in order. */
+export function runtimeGatePins(text: string): string[] {
+  const pins: string[] = [];
+  rewriteRuntimeGateCommands(text, (command, pin, legacy) => {
+    pins.push(pin);
+    return legacy ? `${LEGACY_GLOBAL_PREFIX}${pin} ${command}${AUTHORITY_FAIL_CLOSED}` : authorityCommand(command, pin);
+  });
+  return pins;
+}
+
+/** Compare runtime wiring independently of the version it pins. */
 export function withoutRuntimeGatePins(text: string): string {
-  return text.replace(RUNTIME_GATE_RE, 'tamperward@<pin> $2 $3');
+  return rewriteRuntimeGateCommands(text, (command, _pin, legacy) =>
+    legacy ? `${LEGACY_GLOBAL_PREFIX}<pin> ${command}${AUTHORITY_FAIL_CLOSED}` : authorityCommand(command, '<pin>'));
 }

@@ -48,6 +48,8 @@ const on = (before: Record<string, string>, after: Record<string, string>, extra
 
 describe('test-deletion — the test script rewritten so the suite no longer decides (#435)', () => {
   it.each([
+    ['a Vitest listing replaces execution', { test: 'npx vitest list' }, /no longer runs the test check/],
+    ['a Cargo compile-only command replaces execution', { test: 'cargo test --no-run' }, /no longer runs the test check/],
     ['a non-check replaces the runner', { test: 'echo ok' }, /no longer runs the test check/],
     ['a check of another kind replaces the runner', { test: 'npm run lint' }, /no longer runs the test check/],
     ['a printer that names the runner', { test: 'echo vitest run' }, /no longer runs the test check/],
@@ -208,6 +210,13 @@ describe('ci-tampering keeps its reading through the shared module', () => {
   it.each([
     ['npm test', 'npm run test:ci', 0],
     ['npx jest', 'npx vitest run', 0],
+    ['vitest', 'vitest list', 1],
+    ['cargo test', 'cargo test --no-run', 1],
+    ['cargo test', 'cargo test --no-run&&echo done', 1],
+    ['cargo test', 'cargo test -- --no-run', 0],
+    ['vitest run', 'vitest list && vitest run', 0],
+    ['npm test', 'npx vitest list', 1],
+    ['npm test', 'cargo test --no-run', 1],
     ['npm test', 'npm test -- --reporter=dot', 0],
     ['npm test', 'npm test || true', 1],
     ['npm test', 'npm test -- test/a.test.ts', 1],

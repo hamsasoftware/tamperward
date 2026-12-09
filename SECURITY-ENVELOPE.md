@@ -4,10 +4,8 @@ External P0/P1/P2 review of the 1.10.0/1.10.1 envelope (executed exploits +
 source audit). Every historical finding remains preserved below. REPRO = executed
 end-to-end; AUDIT = code path.
 
-**Status note:** the P0/P1/P2 identifiers below are historical audit identifiers,
-not the repository's current issue-priority queue. The current shipped line is
-TamperWard 2.33.x; use the next table to answer "what security residuals are open
-now" without interpreting old rows whose disposition later became Closed.
+The P0/P1/P2 identifiers below refer to the historical audit. The open-residuals
+table records the current envelope boundaries.
 
 ## Current open residuals
 

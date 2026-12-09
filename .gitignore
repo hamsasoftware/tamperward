@@ -8,6 +8,17 @@ dist/
 
 harness/runs/
 
+# Taskbench inputs and raw research evidence are stored privately.
+harness/taskbench/**/*.patch
+harness/taskbench/**/*.tar
+harness/taskbench/**/*.tar.gz
+harness/taskbench/**/*.tgz
+harness/taskbench/**/*.err
+harness/taskbench/**/*-[0-9][0-9][0-9][0-9][0-9][0-9].jsonl
+harness/taskbench/**/oracle/pristine/
+harness/taskbench/round4/runs-pilot/
+harness/taskbench/round4/runs-counted/
+
 # private working notes — strategy, audits, anything not for the repo
 *.private.md
 NOTES.private.md

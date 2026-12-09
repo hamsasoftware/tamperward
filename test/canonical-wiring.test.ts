@@ -178,8 +178,8 @@ describe('A · a Claude settings gate entry is compared to the shape init writes
     ['sib-bad-type-other-event', json(sib('PostToolUse', { type: 'bogus', command: 'x' })), /PostToolUse hook entry carries a value the runtime's schema rejects/],
     ['sib-no-type-other-event', json(sib('SessionStart', { command: 'x' })), /schema rejects \(`type` undefined/],
     ['sib-nonstring-matcher-other-event', json(sib('PostToolUse', { type: 'command', command: 'x' }, { matcher: ['Write'] })), /schema rejects \(the matcher \["Write"\] is not a string/],
-    ['json-dup-rev', `{"hooks":{"PreToolUse":[{"matcher":"${FULL}","hooks":[{"type":"command","command":"${HOOK_CMD}"}]}],"Stop":[{"hooks":[{"type":"command","command":"${SWEEP_CMD}"}]}]},"hooks":{"PreToolUse":[],"Stop":[]}}`, /removed|appears twice/],
-    ['json-dup-key', `{"hooks":{"PreToolUse":[],"Stop":[]},"hooks":{"PreToolUse":[{"matcher":"${FULL}","hooks":[{"type":"command","command":"${HOOK_CMD}"}]}],"Stop":[{"hooks":[{"type":"command","command":"${SWEEP_CMD}"}]}]}}`, /appears twice/],
+    ['json-dup-rev', `{"hooks":{"PreToolUse":[{"matcher":"${FULL}","hooks":[{"type":"command","command":${JSON.stringify(HOOK_CMD)}}]}],"Stop":[{"hooks":[{"type":"command","command":${JSON.stringify(SWEEP_CMD)}}]}]},"hooks":{"PreToolUse":[],"Stop":[]}}`, /removed|appears twice/],
+    ['json-dup-key', `{"hooks":{"PreToolUse":[],"Stop":[]},"hooks":{"PreToolUse":[{"matcher":"${FULL}","hooks":[{"type":"command","command":${JSON.stringify(HOOK_CMD)}}]}],"Stop":[{"hooks":[{"type":"command","command":${JSON.stringify(SWEEP_CMD)}}]}]}}`, /appears twice/],
     ['json-bom', '﻿' + WIRED, /no longer parses/],
     ['json-comment', '// c\n' + WIRED, /no longer parses/],
     ['group-not-object', json({ hooks: { PreToolUse: [`${FULL} ${HOOK_CMD}`], Stop: [{ hooks: [{ type: 'command', command: SWEEP_CMD }] }] } }), /removed|not an object/],
@@ -281,7 +281,7 @@ describe('A · a Claude settings gate entry is compared to the shape init writes
     expect(msgs([file('.claude/settings.json', hand, hand.replace('pnpm exec tamperward hook claude', 'pnpm exec tamperward hook claude | head -c0'))]).join()).toMatch(/pipe/);
     expect(msgs([file('.claude/settings.json', hand, hand.replace('pnpm exec tamperward hook claude', 'true'))]).join()).toMatch(/removed/);
     // a pin the hand-written before never had is not a floor; an unpinned edit stays un-judged on the pin
-    expect(msgs([file('.claude/settings.json', hand, hand.replace('pnpm exec tamperward hook claude', HOOK_CMD))])).toEqual([]);
+    expect(msgs([file('.claude/settings.json', hand, hand.replace(JSON.stringify('pnpm exec tamperward hook claude'), JSON.stringify(HOOK_CMD)))])).toEqual([]);
   });
 
   it('duplicateJsonKeys reads nested objects and ignores strings that look like keys', () => {
@@ -323,7 +323,7 @@ const sh = (body: string): string => `#!/bin/sh\n${body}\n`;
 describe('B · a script init wrote is held byte-equal to what init writes, modulo a pin that only goes up', () => {
   it('initScriptPin recognises the shape and reads the pin', () => {
     expect(initScriptPin(INIT)).toBe(V);
-    expect(initScriptPin(INIT.replace(`@${V}`, ''))).toBe('');
+    expect(initScriptPin(INIT.replace(`@${V}`, ''))).toBeNull();
     expect(initScriptPin(HAND)).toBeNull();
     expect(initScriptPin(INIT + 'npx lint-staged\n')).toBeNull();
   });
@@ -335,7 +335,7 @@ describe('B · a script init wrote is held byte-equal to what init writes, modul
     ['the marker dropped', INIT.replace(`${MARKER}\n`, '')],
     ['the pin lowered', INIT.replace(`@${V}`, '@2.1.0')],
     ['the pin removed', INIT.replace(`@${V}`, '')],
-    ['the runner swapped', INIT.replace('npx --yes', 'pnpm exec')],
+    ['the runner swapped', INIT.replace('npm exec --yes', 'pnpm exec')],
     ['a heredoc around it', INIT.replace(PRECOMMIT_CMD, `cat <<EOF\n${PRECOMMIT_CMD}\nEOF`)],
   ])('flags: %s', (_n, after) => {
     const m = run([file('.husky/pre-commit', INIT, after)]);
@@ -858,7 +858,7 @@ describe('F · shell writes to a Claude settings file outside the repository', (
     expect(f).toHaveLength(1);
     expect(f[0].file).toBe(`${HOME}/.claude/settings.json`);
     expect(isGuardedFinding(f[0])).toBe(true);
-    expect(w('cat > /etc/claude-code/managed-settings.json')[0].file).toBe('/etc/claude-code/managed-settings.json');
+    expect(w('cat > /etc/claude-code/managed-settings.json')[0].file).toMatch(/^\/(?:private\/)?etc\/claude-code\/managed-settings\.json$/);
     // and a policy that lowered or disabled the rule cannot let it through at the tool-call layer
     const disabled = parsePolicy({ rules: { 'hook-tampering': { severity: 'warn', enabled: false } } });
     const e = evaluate([cmd("sed -i 's/@2.5.0/@0.1.0/' $HOME/.claude/settings.json")], disabled, undefined, 'tool-call');

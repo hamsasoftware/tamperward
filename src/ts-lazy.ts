@@ -72,12 +72,10 @@ export const ts: typeof TS = new Proxy(Object.create(null), handler);
 // byte ceiling or past the nesting ceiling is DECLINED (null) before the parser
 // sees it, and a `RangeError` the parser still raises is declined the same way.
 // A declined parse is not a verdict: the caller falls back to its line-level
-// path, which judges the same content without the tree. The nesting ceiling is
-// a bracket-depth count over the raw text — a string or comment full of `[` can
-// only make it decline sooner, never parse deeper — and sits well under the
-// depth at which Node's default stack gives out on the parser (measured
-// between 500 and 700 levels on the TypeScript in the lockfile) with the
-// detectors' visitors still to run on top.
+// path, which judges the same content without the tree. A lexical precheck
+// skips comments and string contents so their delimiters cannot cancel real
+// nesting. A separate AST limit guards recursive visitors even for constructs
+// such as property chains that do not increase bracket depth.
 
 /** Largest source the AST path reads, in bytes; larger content takes the
  *  line-level path. */
@@ -86,22 +84,43 @@ export const MAX_PARSE_BYTES = 4 * 1024 * 1024;
 /** Deepest bracket nesting (`(`, `[`, `{`) the AST path reads; deeper content
  *  takes the line-level path. */
 export const MAX_PARSE_DEPTH = 256;
+// A tree adds structural nodes for declarations and statements around nesting.
+const MAX_AST_DEPTH = MAX_PARSE_DEPTH + 64;
 
-/** Whether the bracket nesting of `src` stays within `MAX_PARSE_DEPTH`. Linear,
- *  allocation-free; an unbalanced close never goes below zero. */
-function nestsWithinCeiling(src: string): boolean {
-  let depth = 0;
-  for (let i = 0; i < src.length; i++) {
-    const c = src.charCodeAt(i);
-    // ( [ {
-    if (c === 40 || c === 91 || c === 123) {
-      if (++depth > MAX_PARSE_DEPTH) return false;
-    } else if (c === 41 || c === 93 || c === 125) {
-      // ) ] }
-      if (depth > 0) depth--;
+/** Check bracket nesting before entering the recursive parser. The scanner
+ *  skips trivia and reads strings as tokens. Resume scanning template text
+ *  after the closing brace of a template substitution. */
+function nestsWithinCeiling(t: typeof TS, src: string): boolean {
+  const k = t.SyntaxKind;
+  const scan = t.createScanner(t.ScriptTarget.Latest, true, t.LanguageVariant.Standard, src);
+  const closes: TS.SyntaxKind[] = [];
+  for (let token = scan.scan(); token !== k.EndOfFileToken; token = scan.scan()) {
+    switch (token) {
+      case k.OpenParenToken: closes.push(k.CloseParenToken); break;
+      case k.OpenBracketToken: closes.push(k.CloseBracketToken); break;
+      case k.OpenBraceToken: closes.push(k.CloseBraceToken); break;
+      case k.TemplateHead: closes.push(k.TemplateTail); break;
+      case k.CloseParenToken:
+      case k.CloseBracketToken:
+      case k.CloseBraceToken: {
+        const close = closes[closes.length - 1];
+        if (token === close) closes.pop();
+        else if (token === k.CloseBraceToken && close === k.TemplateTail) {
+          if (scan.reScanTemplateToken(false) === k.TemplateTail) closes.pop();
+        }
+        break;
+      }
     }
+    if (closes.length > MAX_PARSE_DEPTH) return false;
   }
   return true;
+}
+
+/** Parser context can change token interpretation, so bound the actual tree
+ *  before any detector walks it. forEachChild stops at the first deep branch. */
+function treeExceedsCeiling(t: typeof TS, node: TS.Node, depth = 0): true | undefined {
+  if (depth > MAX_AST_DEPTH) return true;
+  return t.forEachChild(node, (child) => treeExceedsCeiling(t, child, depth + 1));
 }
 
 // ── Content-addressed parse cache (#517) ─────────────────────────────────────
@@ -147,17 +166,15 @@ export function parseSource(fileName: string, src: string, kind?: TS.ScriptKind)
     return entry.sf;
   }
 
-  let sf: TS.SourceFile | null;
-  if (!nestsWithinCeiling(src)) {
-    sf = null;
-  } else {
-    const t = loadTs();
-    try {
-      sf = t.createSourceFile(fileName, src, t.ScriptTarget.Latest, true, kind ?? t.ScriptKind.TS);
-    } catch (e) {
-      if (e instanceof RangeError) sf = null;
-      else throw e;
+  const t = loadTs();
+  let sf: TS.SourceFile | null = null;
+  try {
+    if (nestsWithinCeiling(t, src)) {
+      const parsed = t.createSourceFile(fileName, src, t.ScriptTarget.Latest, true, kind ?? t.ScriptKind.TS);
+      if (!treeExceedsCeiling(t, parsed)) sf = parsed;
     }
+  } catch (e) {
+    if (!(e instanceof RangeError)) throw e;
   }
 
   parseCache.push({ key, sf, bytes });

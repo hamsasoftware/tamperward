@@ -10,6 +10,8 @@ import {
   basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep,
 } from 'node:path';
 
+import { compareText } from './order';
+
 export type DependencyEnvironmentStatus = 'none' | 'attested' | 'unattestable';
 export type DependencyRootKind = 'node_modules' | 'python-venv';
 
@@ -140,7 +142,7 @@ function fingerprintRoot(
       );
     }
 
-    for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of [...entries].sort((a, b) => compareText(a.name, b.name))) {
       const path = join(dir, entry.name);
       const rel = namespace ? namespace + '/' + entry.name : entry.name;
       let ident;

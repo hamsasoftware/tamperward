@@ -1,9 +1,9 @@
 {
   "name": "tamperward",
-  "version": "2.52.9",
+  "version": "2.52.10",
   "description": "The deterministic agent-integrity gate. One ruleset, evaluated on the actual diff/commands as a verdict, enforced everywhere a change can be made.",
   "license": "Apache-2.0",
-  "author": "hexrift",
+  "author": "Hamsa Software Ltd",
   "homepage": "https://github.com/hamsasoftware/tamperward#readme",
   "repository": {
     "type": "git",
@@ -53,17 +53,17 @@
     "spike:copilot-sdk": "node harness/adapters/copilot-sdk-spike.mjs"
   },
   "dependencies": {
-    "picomatch": "^4.0.2",
-    "typescript": "~5.9.3",
-    "yaml": "^2.6.1"
+    "picomatch": "4.0.7",
+    "typescript": "5.9.3",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@types/node": "^22.20.1",
+    "@types/node": "22.20.7",
     "@types/picomatch": "^4.0.3",
     "ajv": "^8.20.0",
     "esbuild": "^0.28.2",
     "semver": "7.8.6",
     "vitepress": "^2.0.0-alpha.19",
-    "vitest": "^5.0.0"
+    "vitest": "5.1.2"
   }
 }

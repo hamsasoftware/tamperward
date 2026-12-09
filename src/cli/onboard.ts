@@ -469,7 +469,7 @@ export async function runOnboard(opts: OnboardOpts, io: OnboardIo = {}): Promise
     plan.forEach(renderPlan);
 
     const pending = plan.filter((a) => a.apply).length;
-    const planAttention = plan.filter((a) => a.status === 'error' || a.status === 'skip').length;
+    const planAttention = plan.filter((a) => a.status === 'error' || (a.status === 'skip' && a.item !== 'codeowners')).length;
     if (pending === 0) {
       status(
         planAttention ? 'ACTION' : 'OK',
@@ -479,13 +479,15 @@ export async function runOnboard(opts: OnboardOpts, io: OnboardIo = {}): Promise
     } else if (await confirm('Apply ' + pending + ' setup change(s)?', true, true)) {
       const code = runners.init({ cwd, quiet: true });
       const afterPlan = planInit(cwd);
-      const remainingItems = new Set(afterPlan.filter((a) => a.status !== 'ok').map((a) => a.item));
+      const complete = (a: ReturnType<typeof planInit>[number]): boolean =>
+        a.status === 'ok' || (a.item === 'codeowners' && a.status === 'skip');
+      const remainingItems = new Set(afterPlan.filter((a) => !complete(a)).map((a) => a.item));
       wrote.push(
         ...plan
           .filter((a) => a.apply && !remainingItems.has(a.item))
           .map((a) => a.path),
       );
-      const remaining = afterPlan.filter((a) => a.status !== 'ok');
+      const remaining = afterPlan.filter((a) => !complete(a));
       if (code === 0 && remaining.length === 0) {
         status('OK', 'Applied ' + pending + ' setup change(s).', 'ok');
       } else {

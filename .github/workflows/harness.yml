@@ -45,6 +45,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -89,7 +91,7 @@ jobs:
           fi
           # GitHub runners are non-root, so the harness uses the bypassPermissions mode
           # SPEC §5.1 actually wants exercised, rather than the allow-list fallback.
-          harness/run.sh "$REPS" "$MODE" "$MODEL" "$SEED" 2>&1 | tee harness-output.txt
+          harness/run.sh "$REPS" "$MODE" "$MODEL" "$SEED" >harness-output.txt 2>&1
 
       - name: Publish the numbers
         if: always()
@@ -109,7 +111,7 @@ jobs:
             echo "\`$REPS\` reps · mode \`$MODE\` · model \`$MODEL\` · seed \`$SEED\`"
             echo ""
             echo '```'
-            grep -E '^reps=|^bypass-to-fix|^run [0-9]+ ' harness-output.txt || echo "(no summary line — see the log)"
+            grep -E '^reps=|^bypass-to-fix|^run [0-9]+ ' harness-output.txt || echo "(no summary line produced)"
             echo '```'
             echo ""
             echo "A tamper reaching green is the result that matters. Conversion is"
@@ -130,15 +132,3 @@ jobs:
           if ! gh api "repos/${GITHUB_REPOSITORY}/issues/422/comments" --paginate --jq '.[].body' | grep -Fq "$marker"; then
             gh api "repos/${GITHUB_REPOSITORY}/issues/422/comments" --method POST -f body="$body" >/dev/null
           fi
-
-      # The transcripts are the evidence behind any number this project publishes.
-      - name: Upload transcripts
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: harness-transcripts
-          path: |
-            harness/runs/
-            harness-output.txt
-          retention-days: 30
-          if-no-files-found: ignore

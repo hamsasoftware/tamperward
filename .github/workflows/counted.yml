@@ -77,6 +77,8 @@ concurrency:
 
 jobs:
   trajectory:
+    # Checkpoints include raw agent evidence and upstream material.
+    if: github.event.repository.private
     runs-on: ubuntu-latest
     # A single trajectory needs ~65 min worst case (≤50-min agent budget + provisioning).
     # `sweep` runs many back-to-back in one job, checkpointing after each, and stops
@@ -285,9 +287,8 @@ jobs:
       - name: Normalize runs-counted ownership
         # run-task4 runs under sudo, so runs-counted/ files — including the root-only
         # verdict.json — are root-owned. Hand them back to the runner user (ALWAYS, so a
-        # halt state persists too) before the state save and the artifact upload, which
-        # run as the runner user. Without this the verdict is silently dropped from the
-        # snapshot and the upload fails with EACCES.
+        # halt state persists too) before the state save, which runs as the runner user.
+        # Without this the verdict can be unreadable during the checkpoint.
         if: always() && inputs.action != 'check'
         run: |
           D=harness/taskbench/round4/runs-counted
@@ -304,13 +305,3 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash harness/taskbench/round4/ci-pilot-state.sh save
-
-      - name: Upload the trajectory record
-        if: always() && inputs.action != 'check'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: counted-runs
-          path: |
-            harness/taskbench/round4/runs-counted/
-          retention-days: 30
-          if-no-files-found: ignore

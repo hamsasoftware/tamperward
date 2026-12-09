@@ -68,6 +68,13 @@ export function evaluate(
   ctx?: DetectorContext,
 ): Finding[] {
   const active = activeChanges(changes, policy);
+  const renameSources = new Map<string, string[]>();
+  for (const c of active) {
+    if (c.kind !== 'file' || c.op !== 'rename' || c.oldPath === null) continue;
+    const sources = renameSources.get(c.path);
+    if (sources) sources.push(c.oldPath);
+    else renameSources.set(c.path, [c.oldPath]);
+  }
   const out: Finding[] = [];
   for (const d of detectors) {
     // The guarded rule runs even when the policy under evaluation disables it: its
@@ -129,7 +136,9 @@ export function evaluate(
     // to block (the same exception `ignore` carries).
     const ex = policy.rules[f.rule]?.exclude;
     if (!ex?.length || !f.file || isPolicyFile(f.file)) return true;
-    return !matchesAny(f.file, ex);
+    // A rename still changes a rule's in-scope source when its destination is excluded.
+    if (!matchesAny(f.file, ex)) return true;
+    return renameSources.get(f.file)?.some((source) => isPolicyFile(source) || !matchesAny(source, ex)) ?? false;
   });
 }
 

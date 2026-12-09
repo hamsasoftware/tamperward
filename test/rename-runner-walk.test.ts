@@ -83,6 +83,14 @@ describe('#430: policy.ignore cannot hide the old path of a rename', () => {
     expect(f.map((x) => x.rule)).toContain('test-deletion');
   });
 
+  it('keeps a rule finding when only the rename destination is excluded', () => {
+    const c = rename('test/a.test.ts', 'docs/a.md', JS);
+    const destination = parsePolicy({ rules: { 'test-deletion': { exclude: ['docs/**'] } } });
+    const both = parsePolicy({ rules: { 'test-deletion': { exclude: ['docs/**', 'test/**'] } } });
+    expect(evaluate([c], destination, undefined, 'staged').map((f) => f.rule)).toContain('test-deletion');
+    expect(evaluate([c], both, undefined, 'staged').map((f) => f.rule)).not.toContain('test-deletion');
+  });
+
   it('a rename is suppressed only when both ends are ignored', () => {
     expect(isSuppressed(rename('docs/a.md', 'docs/b.md', '# a\n'), policy)).toBe(true);
     expect(isSuppressed(rename('README.md', 'docs/README.md', '# a\n'), policy)).toBe(false);

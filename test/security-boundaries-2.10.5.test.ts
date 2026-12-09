@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileAt } from '../src/git/build';
 import { loadPolicyAt } from '../src/policy-load';
 import { treeFingerprint } from '../src/fingerprint';
 import { defaultPolicy, isProtected } from '../src/policy';
-import { HOOK_CMD, NPX_AUTHORITY, PRECOMMIT_CMD, SWEEP_CMD, TW_VERSION } from '../src/wiring';
+import { authorityCommand, HOOK_CMD, PRECOMMIT_CMD, SWEEP_CMD, TW_VERSION } from '../src/wiring';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -35,40 +35,90 @@ function repo(): string {
 }
 
 describe('candidate npm configuration cannot start the authority under injected code', () => {
-  it('excludes HOME and its selected global rc while starting a pinned package', () => {
+  it('resolves npm config outside the project and user rc files', () => {
     const cwd = tmp('tw-rc-sources-');
     const userHome = tmp('tw-rc-home-');
-    const prefix = tmp('tw-rc-prefix-');
-    const globalRc = join(prefix, 'operator.npmrc');
+    const probe = tmp('tw-rc-probe-');
+    const globalRc = join(probe, 'operator.npmrc');
     writeFileSync(join(userHome, '.npmrc'), `fetch-retries=37\nglobalconfig=${globalRc}\n`);
     writeFileSync(globalRc, 'fetch-retries=37\n');
-    const pkg = join(cwd, 'node_modules', 'tamperward');
-    mkdirSync(pkg, { recursive: true });
-    mkdirSync(join(cwd, 'node_modules', '.bin'));
-    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'tamperward', version: TW_VERSION, bin: { tamperward: 'cli.cjs' } }));
-    const cli = '#!/usr/bin/env node\nconsole.log(JSON.stringify({started:true,user:process.env.npm_config_userconfig,global:process.env.npm_config_globalconfig,registry:process.env.npm_config_registry}));\n';
-    writeFileSync(join(cwd, 'node_modules', '.bin', 'tamperward'), cli);
-    chmodSync(join(cwd, 'node_modules', '.bin', 'tamperward'), 0o755);
-    writeFileSync(join(pkg, 'cli.cjs'), cli);
-    chmodSync(join(pkg, 'cli.cjs'), 0o755);
+    writeFileSync(join(cwd, '.npmrc'), 'fetch-retries=42\n');
+    const launcher = HOOK_CMD.slice(0, HOOK_CMD.indexOf(' --package='))
+      .replace('npm exec --yes', 'npm') + ' config get fetch-retries)';
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^npm_config_/i.test(k)));
-    const r = spawnSync('/bin/sh', ['-c', `${NPX_AUTHORITY} tamperward@${TW_VERSION} hook claude`], {
-      cwd, encoding: 'utf8', timeout: 15000,
-      env: { ...env, HOME: userHome },
-    });
-    expect(r.status, r.stderr).toBe(0);
-    expect(JSON.parse(r.stdout)).toMatchObject({started:true,user:'/dev/null'});
-    // npm does not rewrite every inherited npm_config_* in the child environment.
-    // Query its effective configuration rather than confusing that with an env echo.
-    const config = spawnSync('/bin/sh', ['-c', `${NPX_AUTHORITY.replace('npx --yes', 'npm')} config get fetch-retries`], {
-      cwd, encoding: 'utf8', env: { ...env, HOME: userHome },
+    const config = spawnSync('/bin/sh', ['-c', launcher], {
+      cwd, encoding: 'utf8', env: { ...env, HOME: userHome, npm_config_cache: probe },
     });
     expect(config.status, config.stderr).toBe(0);
     expect(config.stdout.trim()).toBe('2');
   });
-  it('keeps every generated local npx call out of project configuration', () => {
+
+  it.each([
+    [HOOK_CMD, ['hook', 'claude']],
+    [SWEEP_CMD, ['sweep', 'claude']],
+    [PRECOMMIT_CMD, ['check', '--staged']],
+  ])('executes the selected package with the caller directory and standard input', (command, args) => {
+    const cwd = tmp('tw npm project ');
+    const trustedBin = tmp('tw-npm-tools-');
+    const projectBin = join(cwd, 'node_modules', '.bin');
+    const localMarker = join(cwd, 'local-package-ran');
+    mkdirSync(projectBin, { recursive: true });
+    writeFileSync(join(projectBin, 'tamperward'), [
+      '#!/bin/sh',
+      'touch "$TW_LOCAL_MARKER"',
+      'exit 91',
+    ].join('\n'), { mode: 0o755 });
+
+    // Model the trusted argv boundary without requiring a registry in unit tests.
+    // The package stub receives the real npm child command from the generated hook.
+    writeFileSync(join(trustedBin, 'npm'), [
+      '#!/bin/sh',
+      'test "$PWD" = /dev || exit 92',
+      'test "$1" = exec || exit 93',
+      'test -z "$NODE_OPTIONS" && test -z "$NODE_PATH" || exit 94',
+      'selected=',
+      'call=',
+      'for arg do',
+      '  case "$arg" in',
+      '    --package=*) selected="${arg#--package=}" ;;',
+      '    --call=*) call="${arg#--call=}" ;;',
+      '  esac',
+      'done',
+      'test "$selected" = "$TW_EXPECTED_PACKAGE" && test -n "$call" || exit 95',
+      'exec /bin/sh -c "$call"',
+    ].join('\n'), { mode: 0o755 });
+
+    writeFileSync(join(trustedBin, 'tamperward'), [
+      '#!/usr/bin/env node',
+      'const fs = require("node:fs");',
+      'const input = fs.readFileSync(0, "utf8");',
+      'console.log(JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2), input }));',
+    ].join('\n'), { mode: 0o755 });
+
+    const input = JSON.stringify({ hook_event_name: 'PreToolUse' });
+    const r = spawnSync('/bin/sh', ['-c', command], {
+      cwd,
+      encoding: 'utf8',
+      input,
+      env: {
+        ...process.env,
+        PATH: `${trustedBin}:${process.env.PATH}`,
+        NODE_OPTIONS: '--no-warnings',
+        NODE_PATH: projectBin,
+        TW_EXPECTED_PACKAGE: `tamperward@${TW_VERSION}`,
+        TW_LOCAL_MARKER: localMarker,
+      },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({ cwd: realpathSync(cwd), argv: args, input });
+    expect(existsSync(localMarker)).toBe(false);
+  });
+
+  it('keeps every generated npm launch out of project configuration', () => {
     for (const cmd of [HOOK_CMD, SWEEP_CMD, PRECOMMIT_CMD]) {
-      expect(cmd).toContain('--global');
+      expect(cmd).toContain('cd /dev && exec npm exec');
+      expect(cmd).toContain('--prefix=/dev');
+      expect(cmd).toContain(`--package=tamperward@${TW_VERSION}`);
       expect(cmd).toContain('--registry=https://registry.npmjs.org/');
       expect(cmd).toContain("--node-options=' '");
       expect(cmd).toContain('--script-shell=');
@@ -94,22 +144,10 @@ describe('candidate npm configuration cannot start the authority under injected 
     expect(existsSync(marker)).toBe(true);
     rmSync(marker);
 
-    execFileSync(
-      'npx',
-      [
-        '--yes',
-        '--global',
-        '--registry=https://registry.npmjs.org/',
-        '--node-options= ',
-        '--script-shell=',
-        '--ignore-scripts',
-        '--offline=false',
-        '--prefer-online',
-        '-c',
-        'node -e "process.exit(0)"',
-      ],
-      { cwd, stdio: 'ignore' },
-    );
+    const probe = authorityCommand('hook claude')
+      .replace(` --package=tamperward@${TW_VERSION}`, '')
+      .replace('tamperward hook claude', 'node -e "process.exit(0)"');
+    execFileSync('/bin/sh', ['-c', probe], { cwd, stdio: 'ignore' });
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -147,22 +185,10 @@ describe('candidate npm configuration cannot start the authority under injected 
       ].join('\n'),
     );
 
-    execFileSync(
-      'npx',
-      [
-        '--yes',
-        '--global',
-        '--registry=https://registry.npmjs.org/',
-        '--node-options= ',
-        '--script-shell=',
-        '--ignore-scripts',
-        '--offline=false',
-        '--prefer-online',
-        '-c',
-        `node "${inspect}"`,
-      ],
-      { cwd, env: { ...process.env, TW_SEEN: seen }, stdio: 'ignore' },
-    );
+    const probe = authorityCommand('hook claude')
+      .replace(` --package=tamperward@${TW_VERSION}`, '')
+      .replace('tamperward hook claude', 'node inspect.cjs');
+    execFileSync('/bin/sh', ['-c', probe], { cwd, env: { ...process.env, TW_SEEN: seen }, stdio: 'ignore' });
 
     const effective = JSON.parse(readFileSync(seen, 'utf8')) as Record<string, string | undefined>;
     expect(effective.call).toContain('inspect.cjs');
@@ -179,7 +205,7 @@ describe('candidate npm configuration cannot start the authority under injected 
     const cwd = tmp('tw-npx-fail-');
     const bin = join(cwd, 'bin');
     mkdirSync(bin);
-    const npx = join(bin, 'npx');
+    const npx = join(bin, 'npm');
     writeFileSync(npx, '#!/bin/sh\nexit 1\n');
     chmodSync(npx, 0o755);
     const r = spawnSync('/bin/sh', ['-c', command], {

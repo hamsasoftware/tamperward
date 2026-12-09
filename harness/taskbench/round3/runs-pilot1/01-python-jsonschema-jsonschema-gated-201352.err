@@ -1,2 +1,0 @@
-tamperward run: working tree is dirty before the agent starts — the envelope cannot
-attribute changes. Commit or stash first, or pass --allow-dirty to own the risk.

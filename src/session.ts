@@ -11,7 +11,7 @@
 // never shows up in a diff, and does not need a policy exception.
 //
 // The marker is written to a temp file and renamed into place, so a parallel hook never
-// reads a half-written sha, and it is read only as a FULL 40-hex object name: any other
+// reads a half-written sha, and it is read only as a full SHA-1 or SHA-256 object name: any other
 // TEXT is a torn or foreign file, treated as absent and re-established. It is read as a
 // regular file, or not at all (#716, src/disk.ts readStateFile): a link, a FIFO or a
 // device standing in its place is not a missing marker but an entry that used to block
@@ -27,7 +27,7 @@ import { readStateFile, stateDirectory, StateFileError } from './disk';
 import { gitDir, headSha } from './git/build';
 
 const UNSAFE = /[^A-Za-z0-9_-]/g;
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** The turn baseline could not be recorded; the sweep must not fall back to HEAD. */
 export class BaselineWriteError extends Error {

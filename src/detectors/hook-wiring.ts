@@ -32,7 +32,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { yaml } from '../lazy-deps';
 import { isProtected } from '../policy';
 import { DetectorContext, Policy } from '../types';
-import { PLAIN_SEMVER, TW_VERSION, canonicalPath, claudeConfigDir, compareVersions, homeDir, isClaudeSettings, pinNotBelow, runtimeGatePins, withoutRuntimeGatePins } from '../wiring';
+import { OURS, PLAIN_SEMVER, TW_VERSION, canonicalPath, claudeConfigDir, compareVersions, homeDir, isClaudeSettings, pinNotBelow, runtimeGatePins, withoutRuntimeGatePins } from '../wiring';
 import { containsProtected, trackedFiles } from './repo';
 
 // ── shell hook scripts ─────────────────────────────────────────────────────────
@@ -759,7 +759,11 @@ function chainVerdict(segs: string[], ops: string[], i: number, st: State, inver
  * another of "the hook no longer runs it".
  */
 export function invocations(lines: string[], opts: ScriptOpts = {}): Invocation[] {
-  const prep = prepare(lines, opts);
+  const script = lines.map((line) => {
+    const match = line.match(OURS);
+    return match?.[2] === 'check --staged' ? `tamperward@${match[1]} check --staged || exit 1` : line;
+  });
+  const prep = prepare(script, opts);
   const st: State = {
     errexit: prep.errexit,
     pipefail: prep.pipefail,
@@ -1525,7 +1529,7 @@ export function hookTests(policy: Policy, ctx?: DetectorContext) {
   const userSettings = `${claudeConfigDir()}/settings.json`;
   const userSettingsUnder = (t: string): string | null => {
     const dir = rel(t).replace(/\/+$/, '');
-    return dir !== '' && dir !== '/' && userSettings.startsWith(dir + '/') ? userSettings : null;
+    return dir !== '' && dir !== '/' && canonicalPath(userSettings).startsWith(dir + '/') ? userSettings : null;
   };
   const holds = (t: string): boolean => !t.startsWith('-') && (whole(t) || userSettingsUnder(t) !== null || containsProtected(rel(t), policy, 'hooks', ctx));
   const hookish = (t: string): boolean => hook(t) || holds(t);

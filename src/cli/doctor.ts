@@ -324,7 +324,10 @@ export function collectLocalPosture(
   };
 
   addWiring('claude-hooks', 'agent', true);
-  addWiring('pre-commit', 'pre-commit', false);
+  addWiring('pre-commit', 'pre-commit', byItem.get('pre-commit')?.status === 'error');
+  for (const item of ['codex-hooks', 'copilot-hooks']) {
+    if (byItem.has(item)) addWiring(item, item, true);
+  }
 
   const canonicalWorkflow = '.github/workflows/tamperward.yml';
   if (authorityWorkflows?.length) {
@@ -348,7 +351,12 @@ export function collectLocalPosture(
     addWiring('ci-wiring', 'ci', true);
   }
 
-  addWiring('codeowners', 'codeowners', true);
+  const owners = byItem.get('codeowners');
+  if (owners?.status === 'skip') {
+    checks.push({ id: 'codeowners', state: 'WARN', detail: owners.detail });
+  } else {
+    addWiring('codeowners', 'codeowners', true);
+  }
   checks.push(workflowPermissionCheck(cwd, authorityWorkflows));
 
   let pins: string[] = [];
@@ -432,8 +440,9 @@ function emitReport(opts: DoctorOpts, checks: DoctorCheck[], authoritative: bool
     if (check.id === 'observer') {
       process.stdout.write(`tamperward doctor: transient observer: ${check.detail}\n`);
     } else {
-      const sev: Severity = check.state === 'OK' ? 'ok' : check.state === 'WARN' ? 'warn' : check.state === 'BROKEN' ? 'bad' : 'info';
-      const tag = paint(`[${check.state}]`, (sev === 'bad' ? BOLD : '') + severityColour(sev), colour);
+      const state = check.id === 'platform' && check.state === 'BROKEN' ? 'WARN' : check.state;
+      const sev: Severity = state === 'OK' ? 'ok' : state === 'WARN' ? 'warn' : 'bad';
+      const tag = paint(`[${state}]`, (sev === 'bad' ? BOLD : '') + severityColour(sev), colour);
       process.stdout.write(`tamperward doctor: ${tag} ${check.id} — ${check.detail}\n`);
     }
   }
@@ -838,6 +847,8 @@ export function diagnose(opts: DoctorOpts = {}): DoctorOutcome {
     detail: `${verifyJobCount} verify job(s); trusted budget ${policy.verify.budget}s/stage requires >=${requiredMinutes}m outer timeout`,
   });
   if (github) {
+    const owners = checks.find((check) => check.id === 'codeowners');
+    if (owners?.state === 'WARN') owners.state = 'BROKEN';
     checks.push({
       id: 'github-authority',
       state: 'OK',
@@ -858,9 +869,14 @@ export function diagnose(opts: DoctorOpts = {}): DoctorOutcome {
         ' requires tamperward, Code Owner review, and stale-review dismissal on new pushes.',
     );
   }
+  const broken = checks.some((x) => x.state === 'BROKEN' && x.id !== 'platform');
+  const authoritative = !checks.some((x) => x.state === 'BROKEN');
+  // An explicit workflow scopes the exit status to the CI verifier preflight.
+  const brokenWorkflow = checks.some((x) => x.state === 'BROKEN' && ['policy', 'ci-verifier', 'verifier'].includes(x.id));
+  const failedPosture = opts.github ? broken : opts.workflow ? brokenWorkflow : broken;
   return {
-    code: 0,
-    authoritative: !checks.some((x) => x.state === 'BROKEN'),
+    code: failedPosture ? 2 : 0,
+    authoritative,
     checks,
     verifierBackend: policy.verify?.backend ?? 'local',
     summary,

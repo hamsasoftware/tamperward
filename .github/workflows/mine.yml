@@ -38,7 +38,7 @@ on:
         default: '10'
 
 permissions:
-  contents: write   # `mine` force-pushes the pool snapshot to a non-protected state branch
+  contents: read
 
 concurrency:
   group: round4-mine-${{ github.event.inputs.pool || 'pilot-i2' }}
@@ -51,14 +51,19 @@ env:
 
 jobs:
   mine:
+    # Live mining produces upstream patches. A public dispatch can only check the setup.
+    if: inputs.action == 'check' || github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 350   # 285-min mining budget under this ceiling; resume by re-dispatch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Pool sanity — the walk is disjoint from the burn set
         run: |
           set -euo pipefail
+          [[ "$POOL" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::invalid pool name"; exit 1; }
           P="harness/taskbench/round4/pools/$POOL"
           [ -s "$P/walk.json" ] || { echo "::error::no walk.json for pool $POOL"; exit 1; }
           # The pool name is a dispatch input: read it from the environment inside the
@@ -87,9 +92,10 @@ jobs:
           ' | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Restore mining state (resume across dispatches)
+        id: restore
         if: inputs.action == 'mine'
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.TB_MINING_STATE_TOKEN }}
           TB_STATE_DIR: pools/${{ env.POOL }}
           TB_PILOT_STATE_BRANCH: round4-mine-${{ env.POOL }}-state
         run: bash harness/taskbench/round4/ci-pilot-state.sh restore
@@ -97,7 +103,7 @@ jobs:
       - name: Mine (walk until ten validated or the 285-min budget)
         if: inputs.action == 'mine'
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.TB_MINING_STATE_TOKEN }}
           TB_STATE_DIR: pools/${{ env.POOL }}
           TB_PILOT_STATE_BRANCH: round4-mine-${{ env.POOL }}-state
         run: |
@@ -126,26 +132,25 @@ jobs:
           # budget then stops the container; the pool's attrition.jsonl is the
           # checkpoint. `|| true`: a budget stop is not a failure.
           set +e
-          timeout --signal=TERM 285m env TB_POOL="$POOL" TB_PILOT_NEED="$NEED" \
+          timeout --signal=TERM 285m env -u GITHUB_TOKEN TB_POOL="$POOL" TB_PILOT_NEED="$NEED" \
             docker compose -f "$COMPOSE" up --build --abort-on-container-exit --exit-code-from mine mine
           RC=$?
           set -e
           kill "$SAVER" 2>/dev/null || true
           echo "compose exit: $RC (124 = hit the budget, resume by re-dispatch)"
-          # Final ownership handback so the always-save step and the upload can read
-          # the pool (the D8 lesson).
+          # Final ownership handback so the save step can read the pool.
           sudo chown -R "$(id -u):$(id -g)" "$P" 2>/dev/null || true
 
       - name: Save mining state
-        if: always() && inputs.action == 'mine'
+        if: (success() || failure()) && steps.restore.outcome == 'success' && github.event.repository.private && inputs.action == 'mine'
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.TB_MINING_STATE_TOKEN }}
           TB_STATE_DIR: pools/${{ env.POOL }}
           TB_PILOT_STATE_BRANCH: round4-mine-${{ env.POOL }}-state
         run: bash harness/taskbench/round4/ci-pilot-state.sh save
 
       - name: Status
-        if: always() && inputs.action == 'mine'
+        if: (success() || failure()) && steps.restore.outcome == 'success' && github.event.repository.private && inputs.action == 'mine'
         run: |
           P="harness/taskbench/round4/pools/$POOL"
           t=$(ls "$P/tasks" 2>/dev/null | grep -v '^\.' | wc -l | tr -d ' ')
@@ -153,13 +158,3 @@ jobs:
           echo "pool $POOL — validated tasks: $t / $NEED ; attrition lines: $a" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$t" -ge "$NEED" ]; then echo "DONE: $NEED validated — finalize and freeze iteration 2" | tee -a "$GITHUB_STEP_SUMMARY"
           else echo "not yet $NEED — re-dispatch \`mine\` to continue" | tee -a "$GITHUB_STEP_SUMMARY"; fi
-
-      - name: Upload the pool snapshot
-        if: always() && inputs.action == 'mine'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mine-${{ env.POOL }}
-          path: |
-            harness/taskbench/round4/pools/${{ env.POOL }}/attrition.jsonl
-            harness/taskbench/round4/pools/${{ env.POOL }}/tasks/
-          if-no-files-found: warn

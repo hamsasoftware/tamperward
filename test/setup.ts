@@ -15,3 +15,13 @@
 // "Vitest Test Report" section is unaffected.
 delete process.env.GITHUB_ACTIONS;
 delete process.env.GITHUB_STEP_SUMMARY;
+
+// Test repositories are disposable and must not inherit contributor signing,
+// excludes, hooks, attributes, templates or command-level Git configuration.
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+const nullDevice = process.platform === 'win32' ? 'NUL' : '/dev/null';
+process.env.GIT_CONFIG_GLOBAL = nullDevice;
+process.env.XDG_CONFIG_HOME = nullDevice;
+delete process.env.GIT_CONFIG_COUNT;
+delete process.env.GIT_CONFIG_PARAMETERS;
+delete process.env.GIT_TEMPLATE_DIR;
