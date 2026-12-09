@@ -198,6 +198,8 @@ tamperward doctor --github --repo owner/repo --branch main
 
 Postures: `READY`, `READY WITH WARNINGS`, `INCOMPLETE`, `BROKEN`. Set `GH_TOKEN` /
 `GITHUB_TOKEN` when GitHub requires authentication.
+With `--github`, GitHub protection results appear alongside local policy and workflow
+findings. The command exits with status 2 if either preflight finds a blocking issue.
 Doctor and onboard also show readiness for static checking, local verification,
 container verification, Linux run lifecycle and protected CI. In `doctor --json`,
 the additive `capabilities` array uses `AVAILABLE`, `BLOCKED` or `UNVERIFIED` and

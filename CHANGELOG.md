@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.52.11] — 2026-12-09
+
+### Fixed
+
+- `doctor --github` now reports GitHub branch protections even when the local
+  verifier policy or workflow needs attention. A blocking issue in either
+  preflight still produces a failing exit status.
+
 ## [2.52.10] — 2026-12-09
 
 ### Fixed

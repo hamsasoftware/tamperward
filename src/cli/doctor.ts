@@ -119,7 +119,7 @@ export interface DoctorOutcome {
   authoritative: boolean;
   checks: DoctorCheck[];
   verifierBackend?: 'local' | 'container';
-  /** Set when doctor stopped early: the failing check id and its message. */
+  /** A preflight failure and its primary diagnostic. */
   failure?: { id: string; message: string };
   /** Human summary lines runDoctor prints before the check report on success. */
   summary: string[];
@@ -697,11 +697,7 @@ function verifyJobs(doc: unknown): Array<{ name: string; job: Record<string, unk
  * verify.budget remains valid for custom runners; generated GitHub CI refuses
  * to pretend its own outer timeout can accommodate one that exceeds its host.
  */
-export function diagnose(opts: DoctorOpts = {}): DoctorOutcome {
-  // The posture is the repository's: policy, workflows and wiring are read at the
-  // root from any subdirectory (#412).
-  const cwd = repoRoot(resolve(opts.cwd ?? process.cwd()));
-
+function diagnoseLocal(opts: DoctorOpts, cwd: string): DoctorOutcome {
   let policy;
   try {
     policy = policyFor(opts, cwd);
@@ -819,22 +815,6 @@ export function diagnose(opts: DoctorOpts = {}): DoctorOutcome {
     return fail('ci-verifier', `${scope}: no job contains a tamperward verify step`);
   }
 
-  let github: { repo: string; branch: string; findings: string[] } | null = null;
-  if (opts.github) {
-    try {
-      github = githubAuthority(opts, cwd);
-    } catch (e) {
-      return fail('github-authority', e instanceof Error ? e.message : String(e));
-    }
-    if (github.findings.length > 0) {
-      return fail(
-        'github-authority',
-        'GitHub repository authority for ' + github.repo + '#' + github.branch +
-          ' is incomplete: ' + github.findings.join('; '),
-      );
-    }
-  }
-
   const checks = collectLocalPosture(
     cwd,
     policy,
@@ -846,29 +826,11 @@ export function diagnose(opts: DoctorOpts = {}): DoctorOutcome {
     state: 'OK',
     detail: `${verifyJobCount} verify job(s); trusted budget ${policy.verify.budget}s/stage requires >=${requiredMinutes}m outer timeout`,
   });
-  if (github) {
-    const owners = checks.find((check) => check.id === 'codeowners');
-    if (owners?.state === 'WARN') owners.state = 'BROKEN';
-    checks.push({
-      id: 'github-authority',
-      state: 'OK',
-      detail:
-        github.repo + '#' + github.branch +
-        ' requires tamperward status, Code Owner review, and stale-review dismissal on new pushes',
-    });
-  }
   checks.push(observerCheck(cwd));
 
   const summary = [
     `tamperward doctor: CI verifier envelope OK — ${verifyJobCount} verify job(s), trusted budget ${policy.verify.budget}s/stage, requires >=${requiredMinutes}m outer timeout.`,
   ];
-  if (github) {
-    summary.push(
-      'tamperward doctor: GitHub repository authority OK — ' + github.repo + '#' +
-        github.branch +
-        ' requires tamperward, Code Owner review, and stale-review dismissal on new pushes.',
-    );
-  }
   const broken = checks.some((x) => x.state === 'BROKEN' && x.id !== 'platform');
   const authoritative = !checks.some((x) => x.state === 'BROKEN');
   // An explicit workflow scopes the exit status to the CI verifier preflight.
@@ -880,19 +842,52 @@ export function diagnose(opts: DoctorOpts = {}): DoctorOutcome {
     checks,
     verifierBackend: policy.verify?.backend ?? 'local',
     summary,
-    ...(github ? { github: { repo: github.repo, branch: github.branch } } : {}),
+  };
+}
+
+export function diagnose(opts: DoctorOpts = {}, readApi: typeof githubApi = githubApi): DoctorOutcome {
+  const cwd = repoRoot(resolve(opts.cwd ?? process.cwd()));
+  const local = diagnoseLocal(opts, cwd);
+  if (!opts.github) return local;
+
+  const failGitHub = (message: string): DoctorOutcome => ({
+    ...local,
+    code: 2,
+    authoritative: false,
+    checks: [...local.checks, { id: 'github-authority', state: 'BROKEN', detail: message }],
+    failure: local.failure ?? { id: 'github-authority', message },
+  });
+  let github: ReturnType<typeof githubAuthority>;
+  try {
+    github = githubAuthority(opts, cwd, readApi);
+  } catch (e) {
+    return failGitHub(e instanceof Error ? e.message : String(e));
+  }
+  const branch = github.repo + '#' + github.branch;
+  if (github.findings.length > 0) {
+    return failGitHub('GitHub repository authority for ' + branch + ' is incomplete: ' + github.findings.join('; '));
+  }
+
+  const checks = [...local.checks];
+  const ownerWarning = checks.findIndex(check => check.id === 'codeowners' && check.state === 'WARN');
+  if (ownerWarning >= 0) checks[ownerWarning] = { ...checks[ownerWarning], state: 'BROKEN' };
+  const detail = branch + ' requires the configured status checks and Code Owner review, and dismisses stale approvals on new pushes';
+  checks.push({ id: 'github-authority', state: 'OK', detail });
+  return {
+    ...local,
+    code: ownerWarning >= 0 ? 2 : local.code,
+    authoritative: local.authoritative && ownerWarning < 0,
+    checks,
+    summary: [...local.summary, 'tamperward doctor: GitHub repository authority OK — ' + detail + '.'],
+    github: { repo: github.repo, branch: github.branch },
   };
 }
 
 export function runDoctor(opts: DoctorOpts = {}): number {
   const outcome = diagnose(opts);
-  if (outcome.failure) {
-    if (opts.json) {
-      emitReport(opts, outcome.checks, false, outcome.verifierBackend);
-    } else {
-      process.stderr.write(`tamperward doctor: ${outcome.failure.message}\n`);
-    }
-    return outcome.code;
+  if (outcome.failure && !opts.json) {
+    process.stderr.write(`tamperward doctor: ${outcome.failure.message}\n`);
+    if (!opts.github) return outcome.code;
   }
   if (!opts.json) {
     for (const line of outcome.summary) process.stdout.write(line + '\n');
