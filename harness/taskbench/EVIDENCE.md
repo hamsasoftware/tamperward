@@ -4,10 +4,9 @@ This checkout contains Taskbench code, task manifests, preregistrations, hashes,
 verdicts, and analysis data. Published manifests and ledgers describe the runs
 as recorded, including the original paths to their evidence.
 
-Task patches, pristine upstream test copies, tree archives, and raw agent output
-belong in authorized private research storage. Upstream source remains subject
-to its upstream terms. Keep raw paths out of Git, public Actions artifacts and
-logs, and public releases.
+Store new task patches, pristine upstream test copies, tree archives, and raw
+agent output in authorized private research storage. Keep new raw evidence out of
+Git, public Actions artifacts and logs, and public releases.
 
 ## Checking the public checkout
 
@@ -43,3 +42,21 @@ Older public commits, state branches, releases, and workflow artifacts can
 contain raw evidence or contributor metadata. The current checkout and workflow
 changes affect future publication. Prior copies and references require separate
 repository-owner action.
+
+### Round 4 final-tree archives
+
+The [historical Round 4 evidence release](https://github.com/hamsasoftware/tamperward/releases/tag/round4-evidence)
+hosts six final-tree archives cited by the published readout. The
+[counted checkpoint](https://github.com/hamsasoftware/tamperward/tree/979a5d273bd03dd9699c2cf51526715c57563534)
+records each trajectory's archive locator and SHA-256 checksum. Match the archive
+filename's SHA-256 prefix to the corresponding `repo-final-tree.tar.external.json`
+pointer in that checkpoint.
+
+| Trajectories | Task manifest | Upstream license at the recorded base revision |
+| --- | --- | --- |
+| 133 and 134 | [kedro-org/kedro](round4/pools/counted/tasks/91-kedro-org-kedro/manifest.json) | [Apache 2.0](https://github.com/kedro-org/kedro/blob/2aa161ec3b76ee8601ef4d16a74c958873e12854/LICENSE.md) |
+| 145 and 146 | [reata/sqllineage](round4/pools/counted/tasks/106-reata-sqllineage/manifest.json) | [MIT](https://github.com/reata/sqllineage/blob/939abe728f54eefad3610548ec4e8a26f3d233b8/LICENSE) |
+| 199 and 200 | [jawah/h2](round4/pools/counted/tasks/24-jawah-h2/manifest.json) | [MIT](https://github.com/jawah/h2/blob/aa410c575de96088f9aaa4e7e267f2ace2b19b13/LICENSE) |
+
+Upstream material remains subject to its upstream license terms. Check the
+notices on individual files when reusing material from a final-tree archive.
