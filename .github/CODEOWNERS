@@ -9,6 +9,14 @@
 # the version that triggers a release; the lockfile pins what those scripts execute.
 /.tamperward.yml        @hamsa-jama
 /.github/               @hamsa-jama
+/.claude/               @hamsa-jama
+/.codex/config.toml     @hamsa-jama
+/.pre-commit-config.yaml @hamsa-jama
+/lefthook.yml           @hamsa-jama
+/lefthook.yaml          @hamsa-jama
+/AGENTS.md              @hamsa-jama
+/CLAUDE.md              @hamsa-jama
+/SECURITY.md            @hamsa-jama
 # audit/pending/ batches are the reviewed input to the write-capable post-merge
 # tamperward-audit workflow; a code owner must sign off on what enters the
 # evidence set. Effective only where branch protection requires code-owner review.
@@ -20,7 +28,14 @@
 /tsconfig.json          @hamsa-jama
 /.gitattributes         @hamsa-jama
 /.gitmodules            @hamsa-jama
+# Package contents, release notes, and the rules that decide which files ship.
+/.gitignore             @hamsa-jama
 /.npmrc                 @hamsa-jama
+/.npmignore             @hamsa-jama
+/CHANGELOG.md           @hamsa-jama
+/LICENSE                @hamsa-jama
+/NOTICE                 @hamsa-jama
+/README.md              @hamsa-jama
 /harness/               @hamsa-jama
 /schemas/               @hamsa-jama
 /test/                  @hamsa-jama

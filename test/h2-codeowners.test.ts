@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planInit } from '../src/cli/init';
+import { codeownersWeakening } from '../src/detectors/hook-wiring';
 import { defaultPolicy, isProtected } from '../src/policy';
 
 const dirs: string[] = [];
@@ -126,4 +127,18 @@ describe('CODEOWNERS is enforcement wiring, not documentation', () => {
       expect(isProtected(p, defaultPolicy(), 'hooks')).toBe(true);
     },
   );
+
+  it('routes changes to this repository’s gate and release inputs to a Code Owner', () => {
+    const paths = [
+      '.github/CODEOWNERS', '.github/workflows/ci.yml', '.github/workflows/release.yml',
+      '.tamperward.yml', '.husky/pre-commit', '.claude/settings.json', '.codex/config.toml',
+      '.pre-commit-config.yaml', 'lefthook.yml', 'lefthook.yaml',
+      'CLAUDE.md', 'AGENTS.md', 'SECURITY.md', 'src/engine.ts', 'test/engine.test.ts',
+      'package.json', 'package-lock.json', 'tsconfig.json', 'vitest.config.ts',
+      'LICENSE', 'NOTICE', 'README.md', 'CHANGELOG.md', '.npmrc', '.npmignore', '.gitignore',
+    ];
+    const expected = paths.map(path => `/${path} @owner`).join('\n');
+    const actual = readFileSync(new URL('../.github/CODEOWNERS', import.meta.url), 'utf8');
+    expect(codeownersWeakening(expected, actual, paths)).toEqual([]);
+  });
 });
