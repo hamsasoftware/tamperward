@@ -34,23 +34,24 @@ body:
   - type: textarea
     id: repro
     attributes:
-      label: Reproduction on main
+      label: Reproduction steps
       description: >-
-        The detectors are deterministic, so a concrete case either reproduces or it
-        doesn't. Give the exact command and its output on current `main` (or the
-        version you ran), and the smallest diff or throwaway repo that triggers it.
-        A minimal repro is worth far more than a description.
+        Give the exact command and output from the version you ran, with the smallest
+        diff or disposable repository that reproduces it. Remove credentials, private
+        paths, and session links before posting.
       placeholder: |
-        $ node dist/cli/index.js check --staged
-        tamperward: 1 blocking finding
-          assertion-weakening  test/a.spec.ts:12  ...
+        $ tamperward check --staged
+        tamperward: 1 warning
+        (1 change scanned)
+
+          warn   assertion-weakening  test/a.spec.ts
       render: shell
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Expected on main
+      label: Expected result
       description: What the same command should have printed, and the rule or guide section that says so.
     validations:
       required: false
@@ -60,6 +61,8 @@ body:
       label: Which enforcement point
       description: Where did the wrong verdict come from?
       options:
+        - "onboard or init (installation)"
+        - "doctor (installation or GitHub checks)"
         - Agent hook (in-loop deny)
         - Stop sweep
         - "check --staged (pre-commit)"
@@ -81,7 +84,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: Output of `tamperward --version` (or the npm version), plus your Node version.
-      placeholder: "tamperward 2.39.22, Node 20.19"
+      description: Output of `tamperward --version` and `node --version`.
+      placeholder: "2.52.11, Node v22.23.5"
     validations:
       required: true

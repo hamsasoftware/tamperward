@@ -5,6 +5,10 @@ body:
   - type: markdown
     attributes:
       value: >-
+        For a case the current gate should have blocked, use
+        [private vulnerability reporting](https://github.com/hamsasoftware/tamperward/security/advisories/new).
+
+
         Proposing a new rule? The bar here is precision, not coverage: **every
         `block`-severity rule must be mechanical** — decidable from the diff or the
         command with certainty. A signal that cannot meet that ships as `warn` until
@@ -14,10 +18,10 @@ body:
     id: problem
     attributes:
       label: The problem
-      description: What weakening move, gap, or friction does this address? Concrete beats abstract.
+      description: What problem would this change solve?
       placeholder: >-
-        e.g. an agent renames a test file out of the `protected.tests` glob to make
-        a deletion look like a move.
+        Our workspace packages use different verification suites. Contributors need
+        an easier way to see which suite applies to each package.
     validations:
       required: true
   - type: textarea
@@ -46,7 +50,7 @@ body:
   - type: textarea
     id: false-positives
     attributes:
-      label: What must NOT fire
+      label: Legitimate changes to allow
       description: >-
         The legitimate code that looks similar but must pass. A rule with no clear
         negative is a rule that will get the whole gate switched off.
