@@ -260,9 +260,17 @@ jobs:
           ARTIFACT_RECEIPT: ${{ steps.artifact.outputs.receipt }}
         run: node .github/scripts/release-artifact.mjs publish
 
-      # The tag is the RECORD, cut only after the registry accepted the publish — either
-      # in this run (the Publish step above succeeded, or the job would have stopped) or
-      # in an earlier one (publish=false because the registry already has the version).
+      # npm can expose the dist-tag before its public CDN serves the tarball.
+      # Verify the consumer download before creating either release record.
+      - name: Verify public npm download
+        if: steps.plan.outputs.publish == 'true' || steps.plan.outputs.tag_missing == 'true' || steps.plan.outputs.release_missing == 'true'
+        env:
+          EXPECTED_VERSION: ${{ steps.plan.outputs.version }}
+          ARTIFACT_RECEIPT: ${{ steps.artifact.outputs.receipt }}
+          PUBLISHED_THIS_RUN: ${{ steps.plan.outputs.publish }}
+        run: node .github/scripts/verify-registry-package.mjs
+
+      # The tag is the RECORD, cut only after npm serves the public download.
       # Gated on the tag being ABSENT FROM ORIGIN, not on `publish`, so a run that
       # published and then failed here is repaired by re-running. The tag ruleset
       # (release tags) forbids deleting or moving v* tags, so the record is append-only;
