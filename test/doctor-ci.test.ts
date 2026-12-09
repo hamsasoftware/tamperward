@@ -11,7 +11,7 @@ import {
   requiredVerifierAuthoritySeconds,
 } from '../src/verifier-limits';
 import { parse } from 'yaml';
-import { REPOSITORY_REQUIRED_CHECKS, collectLocalPosture, evaluateGitHubProtection, githubApiInvocation, githubRepoFromRemote, lifecyclePlatformCheck, runDoctor } from '../src/cli/doctor';
+import { REPOSITORY_REQUIRED_CHECKS, collectLocalPosture, diagnose, evaluateGitHubProtection, githubApiInvocation, githubRepoFromRemote, lifecyclePlatformCheck, runDoctor } from '../src/cli/doctor';
 import { defaultEventLog, startWatcher } from '../src/cli/watch';
 import { defaultPolicy, POLICY_VERSION } from '../src/policy';
 import { loadPolicy } from '../src/policy-load';
@@ -501,6 +501,38 @@ describe('GitHub human-boundary freshness (#332)', () => {
 
   it('accepts an active ruleset that binds Code Owner approval to the current pushed diff', () => {
     expect(evaluateGitHubProtection({ bypassActors: [], rules: healthyRules })).toEqual([]);
+  });
+
+  it('reports local and GitHub findings together when the verifier command is absent', () => {
+    const cwd = repo(300);
+    writeFileSync(join(cwd, '.tamperward.yml'), 'version: 1\n');
+    const api = vi.fn(() => []);
+    const result = diagnose({ cwd, github: true, repo: 'acme/project', branch: 'main' }, api);
+
+    expect(api).toHaveBeenCalledWith(expect.any(String), 'repos/acme/project/rules/branches/main?per_page=100&page=1');
+    expect(result).toMatchObject({ code: 2, authoritative: false, failure: { id: 'verifier' } });
+    expect(result.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'verifier', state: 'BROKEN' }),
+      expect.objectContaining({ id: 'github-authority', state: 'BROKEN', detail: expect.stringContaining('require Code Owner review') }),
+    ]));
+  });
+
+  it('reports verified GitHub protection alongside a broken local workflow', () => {
+    const cwd = repo(300);
+    const api = vi.fn((_cwd: string, endpoint: string) => {
+      if (endpoint === 'repos/acme/project/rulesets/7') return { bypass_actors: [] };
+      expect(endpoint).toBe('repos/acme/project/rules/branches/main?per_page=100&page=1');
+      return healthyRules.map(rule => ({
+        ...rule, ruleset_id: 7, ruleset_source: 'acme/project', ruleset_source_type: 'Repository',
+      }));
+    });
+    const result = diagnose({ cwd, github: true, repo: 'acme/project', branch: 'main' }, api);
+
+    expect(result).toMatchObject({ code: 2, authoritative: false, failure: { id: 'ci-verifier' } });
+    expect(result.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'ci-verifier', state: 'BROKEN' }),
+      expect.objectContaining({ id: 'github-authority', state: 'OK' }),
+    ]));
   });
 
   it('does not treat last-push approval alone as fresh Code Owner approval', () => {
