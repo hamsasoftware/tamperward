@@ -37,14 +37,11 @@ on:
         default: false
 
 # No NPM_TOKEN. Authentication is npm TRUSTED PUBLISHING: npm trusts this repository's
-# workflow directly, and GitHub mints a short-lived OIDC credential per run. The trust
+# workflow directly, and GitHub mints a short-lived OIDC credential for the publish job. The trust
 # relationship is configured on npmjs.com (Package -> Settings -> Trusted publishing) and
 # matches this file by FILENAME — rename release.yml and publishing stops until that
 # entry is updated to match.
-permissions:
-  contents: write # create the tag + GitHub release after a successful publish
-  id-token: write # mints the OIDC token npm exchanges for publish rights
-  pull-requests: read
+permissions: {}
 
 # One release at a time, and never cancel one mid-publish: a cancelled run could leave a
 # published version with no tag. Queued runs re-check the registry and no-op.
@@ -53,7 +50,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  prepare:
     # `workflow_dispatch` exists to re-run a failed release, and a dispatch can name ANY
     # ref. Without this guard a feature branch whose package.json carries a forward
     # version publishes with provenance pointing at an unreviewed commit; the
@@ -61,48 +58,27 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      tag_missing: ${{ steps.plan.outputs.tag_missing }}
+      release_missing: ${{ steps.plan.outputs.release_missing }}
+      version: ${{ steps.plan.outputs.version }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      # Full history and tags, not the default depth-1 checkout. Two things below need
-      # them: `plan` asks which commit last touched package.json, which on a depth-1
-      # clone is trivially HEAD and the check is vacuous; and the release notes look up
-      # the previous v* tag for the "Full Changelog" compare link, which on a tagless
-      # clone was always empty, so the link was never written (#420).
+      # The plan finds the version bump in Git history, and verification checks
+      # schema bytes against prior release tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
-
-      # NO registry-url. Setting it makes setup-node write an .npmrc containing
-      #   //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
-      # and with no NODE_AUTH_TOKEN in the environment that expands to an EMPTY token.
-      # npm then sees auth already configured, takes the token path, never attempts the
-      # OIDC exchange, and the publish fails as an unauthenticated write — reported as
-      # E404, because the registry will not disclose whether a package exists to a caller
-      # lacking rights. That is exactly how the v1.1.0-rc.1 release failed.
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-
-      # Node's bundled npm lags what trusted publishing needs — upgrade explicitly rather
-      # than depending on whatever the Node line happens to bundle, which changes under us.
-      # Pinned, not `@latest`: this npm runs `npm ci`, the build and the publish itself,
-      # so whichever npm is `latest` at release time would otherwise be part of the
-      # supply chain with no review. Bump it deliberately.
-      - name: Install an npm that supports trusted publishing
-        run: npm install -g npm@12.0.2
-
-      # Verify it rather than assume the upgrade worked: without this the publish fails
-      # later with an auth error that looks like a credentials problem.
-      - name: npm must support trusted publishing
-        run: |
-          set -euo pipefail
-          NPM_V="$(npm --version)"
-          echo "npm $NPM_V, node $(node --version)"
-          node -e '
-            const [a,b,c] = process.argv[1].split(".").map(Number);
-            const ok = a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1)));
-            if (!ok) { console.error("npm " + process.argv[1] + " is older than 11.5.1; trusted publishing needs 11.5.1+"); process.exit(1); }
-          ' "$NPM_V"
+          package-manager-cache: false
 
       # The release plan. Three independent questions, one output each:
       #   publish         — does the registry lack this version? Exit 0 from
@@ -151,7 +127,8 @@ jobs:
             echo "tamperward@${VERSION} is not on the registry — publishing it."
             PUBLISH=true
           fi
-          if [ -z "$(git ls-remote --tags origin "refs/tags/v${VERSION}")" ]; then
+          REMOTE_TAG="$(git ls-remote --tags origin "refs/tags/v${VERSION}")"
+          if [ -z "$REMOTE_TAG" ]; then
             echo "origin has no tag v${VERSION} — it will be created."
             TAG_MISSING=true
           else
@@ -203,9 +180,11 @@ jobs:
       # squash SHA or rebuilt npm tarball bytes equal the PR test artifact. The
       # typecheck stays: it is
       # deterministic, cheap, and catches a broken toolchain before `npm publish` does.
+      - name: Install the pinned npm CLI
+        if: steps.plan.outputs.publish == 'true'
+        run: npm install -g --ignore-scripts npm@12.0.2
+
       - if: steps.plan.outputs.publish == 'true'
-        # This job can request a publish credential. Dependency lifecycle scripts
-        # are unnecessary for typecheck and may not execute in this job.
         run: npm ci --ignore-scripts
 
       # A typo in a version-bump PR must not move `latest` BACKWARDS. npm points `latest`
@@ -223,9 +202,7 @@ jobs:
       # from the lockfile (exact version, integrity-checked) — NOT an `npx`-fetched
       # semver, which pulled an unreviewed tarball from the registry inside the very job that
       # pins npm itself so nothing at publish time is fetched without review (#423).
-      # This job's registry traffic is now `npm ci` against the lock, the forward-version
-      # guard's read-only `npm view` lookups (#548), and the publish itself — no
-      # unreviewed code is fetched.
+      # All candidate dependency installation and execution stay in this read-only job.
       - name: Version must move forward
         if: steps.plan.outputs.publish == 'true'
         # A registry lookup FAILURE must not be mistaken for an absent tag: the
@@ -248,42 +225,145 @@ jobs:
           EXPECTED_VERSION: ${{ steps.plan.outputs.version }}
         run: node .github/scripts/release-artifact.mjs verify
 
-      # A prerelease must not become `latest`, or `npm install tamperward` starts handing
-      # people a release candidate. Anything with a hyphen (1.1.0-rc.2) publishes under
-      # the `next` dist-tag instead.
-      - name: Publish
+      - name: Upload verified package and receipt
+        id: upload
         if: steps.plan.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-release-package-${{ github.run_attempt }}
+          path: |
+            ${{ steps.artifact.outputs.receipt }}
+            ${{ steps.artifact.outputs.package }}
+          if-no-files-found: error
+          retention-days: 30
+      - name: Require a package artifact ID
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
+
+  publish:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No registry-url. An empty NODE_AUTH_TOKEN in setup-node's generated
+      # npmrc has previously stopped npm from exchanging the OIDC credential.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install the pinned npm CLI
+        run: npm install -g --ignore-scripts npm@12.0.2
+      - name: Confirm the trusted publishing CLI version
+        run: test "$(npm --version)" = 12.0.2
+      - name: Download verified package and receipt
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/npm-release
+      - name: Publish
         env:
           EXPECTED_REPOSITORY: ${{ github.repository }}
           EXPECTED_COMMIT: ${{ github.sha }}
-          EXPECTED_VERSION: ${{ steps.plan.outputs.version }}
-          ARTIFACT_RECEIPT: ${{ steps.artifact.outputs.receipt }}
-        run: node .github/scripts/release-artifact.mjs publish
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
+          ARTIFACT_RECEIPT: ${{ runner.temp }}/npm-release/receipt.json
+        run: |
+          set -euo pipefail
+          # A retry of just this job can reuse prepare's plan after npm accepted a publish.
+          if npm view "tamperward@${EXPECTED_VERSION}" version >/dev/null 2>&1; then
+            echo "Version already exists. The next job will compare the public and verified tarballs."
+          else
+            node .github/scripts/release-artifact.mjs publish
+          fi
 
-      # npm can expose the dist-tag before its public CDN serves the tarball.
-      # Verify the consumer download before creating either release record.
+  verify-download:
+    needs: [prepare, publish]
+    # Recovery also verifies an existing npm version when either GitHub record is missing.
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      ((needs.prepare.outputs.publish == 'true' && needs.publish.result == 'success') ||
+      (needs.prepare.outputs.publish == 'false' && needs.publish.result == 'skipped' &&
+      (needs.prepare.outputs.tag_missing == 'true' || needs.prepare.outputs.release_missing == 'true')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Download the receipt for the new publish
+        if: needs.prepare.outputs.publish == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/npm-release
       - name: Verify public npm download
-        if: steps.plan.outputs.publish == 'true' || steps.plan.outputs.tag_missing == 'true' || steps.plan.outputs.release_missing == 'true'
         env:
-          EXPECTED_VERSION: ${{ steps.plan.outputs.version }}
-          ARTIFACT_RECEIPT: ${{ steps.artifact.outputs.receipt }}
-          PUBLISHED_THIS_RUN: ${{ steps.plan.outputs.publish }}
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
+          ARTIFACT_RECEIPT: ${{ runner.temp }}/npm-release/receipt.json
+          PUBLISHED_THIS_RUN: ${{ needs.prepare.outputs.publish }}
         run: node .github/scripts/verify-registry-package.mjs
 
+  record:
+    needs: [prepare, verify-download]
+    if: >-
+      !cancelled() && needs.verify-download.result == 'success' &&
+      (needs.prepare.outputs.tag_missing == 'true' || needs.prepare.outputs.release_missing == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The release notes and schema checks need previous tags. Checkout credentials
+      # are available only here, where the recording step pushes the new tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
       # The tag is the RECORD, cut only after npm serves the public download.
       # Gated on the tag being ABSENT FROM ORIGIN, not on `publish`, so a run that
       # published and then failed here is repaired by re-running. The tag ruleset
       # (release tags) forbids deleting or moving v* tags, so the record is append-only;
       # it permits creation, which is all this needs.
       - name: Tag the published commit
-        if: steps.plan.outputs.tag_missing == 'true'
+        if: needs.prepare.outputs.tag_missing == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.plan.outputs.version }}"
+          REF="refs/tags/v${VERSION}"
+          REMOTE_TAG="$(git ls-remote --tags origin "$REF")"
+          if [ -n "$REMOTE_TAG" ]; then
+            git fetch --no-tags origin "$REF"
+            TAG_COMMIT="$(git rev-parse 'FETCH_HEAD^{commit}')"
+            if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
+              echo "::error::Release tag v${VERSION} points at ${TAG_COMMIT}, expected ${GITHUB_SHA}."
+              exit 1
+            fi
+            echo "The release tag already points at ${GITHUB_SHA}."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898270+github-actions[bot]@users.noreply.github.com"
-          git tag "v${VERSION}"
-          git push origin "v${VERSION}"
+          git tag "v${VERSION}" "$GITHUB_SHA"
+          git push origin "$REF"
 
       # Verify every canonical schema identifier after the immutable release tag exists.
       # An `$id` names the release tag that FIRST shipped the schema's exact bytes: the
@@ -291,13 +371,14 @@ jobs:
       # changed since. Either way the advertised URL must return exactly the shipped
       # bytes. test/json-schema.test.ts enforces the same rule offline (#662).
       - name: Verify published schema identifiers
-        if: steps.plan.outputs.tag_missing == 'true' || steps.plan.outputs.release_missing == 'true'
+        if: needs.prepare.outputs.tag_missing == 'true' || needs.prepare.outputs.release_missing == 'true'
         env:
-          VERSION: ${{ steps.plan.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           for file in schemas/*.schema.json; do
             name="$(basename "$file" .schema.json)"
+            # shellcheck disable=SC2016 # JavaScript reads the literal JSON property $id.
             id="$(node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(s["$id"] || "")' "$file")"
             pattern="^https://raw\.githubusercontent\.com/(hexrift|hamsasoftware)/tamperward/(v[0-9]+\.[0-9]+\.[0-9]+)/schemas/${name}\.schema\.json$"
             [[ "$id" =~ $pattern ]] || { echo "canonical id malformed in $file: $id"; exit 1; }
@@ -323,12 +404,16 @@ jobs:
       # release being absent, like the tag: a run that tagged and then failed here
       # converges on re-run. `gh release create` on an existing tag reuses it.
       - name: GitHub release
-        if: steps.plan.outputs.release_missing == 'true'
+        if: needs.prepare.outputs.release_missing == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.plan.outputs.version }}"
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "GitHub release v${VERSION} already exists."
+            exit 0
+          fi
           EXTRA=""
           case "$VERSION" in *-*) EXTRA="--prerelease";; esac
           awk -v v="$VERSION" '
@@ -339,7 +424,7 @@ jobs:
           PREV="$(git tag --list 'v*' --sort=-v:refname | grep -v "^v${VERSION}$" | head -1 || true)"
           [ -n "$PREV" ] && printf '\n**Full Changelog**: %s/compare/%s...v%s\n' "${{ github.server_url }}/${{ github.repository }}" "$PREV" "$VERSION" >> /tmp/notes.md
           if [ -s /tmp/notes.md ]; then
-            gh release create "v${VERSION}" --title "v${VERSION}" --notes-file /tmp/notes.md $EXTRA
+            gh release create "v${VERSION}" --verify-tag --title "v${VERSION}" --notes-file /tmp/notes.md $EXTRA
           else
-            gh release create "v${VERSION}" --title "v${VERSION}" --generate-notes $EXTRA
+            gh release create "v${VERSION}" --verify-tag --title "v${VERSION}" --generate-notes $EXTRA
           fi
