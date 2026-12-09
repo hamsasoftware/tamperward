@@ -91,6 +91,21 @@ describe('release.yml re-entrancy (#420)', () => {
     const pub = byName(steps, /^Publish$/);
     expect(pub.if).toContain("steps.plan.outputs.publish == 'true'");
   });
+
+  it('verifies the public npm artifact before creating or recovering release records', () => {
+    const { steps } = load();
+    const verification = byName(steps, /^Verify public npm download$/);
+    expect(verification.if).toContain("steps.plan.outputs.publish == 'true'");
+    expect(verification.if).toContain("steps.plan.outputs.tag_missing == 'true'");
+    expect(verification.if).toContain("steps.plan.outputs.release_missing == 'true'");
+    expect(verification.env?.EXPECTED_VERSION).toContain('steps.plan.outputs.version');
+    expect(verification.env?.ARTIFACT_RECEIPT).toContain('steps.artifact.outputs.receipt');
+    expect(verification.env?.PUBLISHED_THIS_RUN).toContain('steps.plan.outputs.publish');
+    expect(verification.run).toBe('node .github/scripts/verify-registry-package.mjs');
+    expect(steps.indexOf(verification)).toBeGreaterThan(steps.indexOf(byName(steps, /^Publish$/)));
+    expect(steps.indexOf(verification)).toBeLessThan(steps.indexOf(byName(steps, /^Tag the published commit$/)));
+    expect(steps.indexOf(verification)).toBeLessThan(steps.indexOf(byName(steps, /^GitHub release$/)));
+  });
 });
 
 describe('release.yml gate does not re-run the suite (#420)', () => {

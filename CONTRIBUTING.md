@@ -136,9 +136,10 @@ Two consequences worth stating plainly:
 Releases are **version-driven**. Merging a PR that bumps `package.json` to a version the
 registry does not have *is* the release: on every push to `main`, `release.yml` compares
 the version against npm and, when it is new, publishes via trusted publishing (OIDC, no
-stored token, provenance attached) and then creates the `v<version>` tag and GitHub
-release as the record of what shipped. A merge that does not change the version is a
-no-op. A version with a prerelease component (`1.2.0-rc.1`) publishes to the `next`
+stored token, provenance attached), verifies the public npm download, and creates the
+`v<version>` tag and GitHub release as the record of what shipped. A merge that keeps
+the current version has no release work once those records exist. A version with a
+prerelease component (`1.2.0-rc.1`) publishes to the `next`
 dist-tag; anything else goes to `latest`. Nobody pushes tags by hand.
 
 The workflow is re-entrant: publish, tag and GitHub release are each gated on their own
@@ -169,6 +170,10 @@ It installs that tarball offline with the
 lockfile's dependency graph, checks the installed files and every schema major, and
 invokes the installed CLI against its shipped JSON schema. The publish step rechecks
 the input digest and tarball SHA-256 and publishes that same file with scripts disabled.
+Before announcing a fresh release, the job downloads the new dist-tag from npm and
+compares the downloaded tarball's SHA-256 with the release receipt. It allows up to
+seven minutes for npm's public cache to refresh. A recovery run checks the exact
+published version before creating any missing tag or GitHub release.
 This verifies the final release package against its release commit; it does not compare
 the package with a retained artifact from the earlier PR run.
 
@@ -205,9 +210,8 @@ any line that does not. `.github/dependabot.yml` opens a weekly PR when an actio
 lock-pinned npm devDependency) has a new release; that PR rewrites both the SHA and the
 comment and goes through review like any other change. To update a pin by hand, resolve
 the tag yourself (`git ls-remote https://github.com/<owner>/<action> refs/tags/<tag>`,
-dereferencing `^{}` for an annotated tag) rather than copying a SHA from a web page. The
-publish job fetches nothing outside the lockfile at release time: the forward-version
-guard runs on the `semver` devDependency `npm ci` installs, not an ad-hoc `npx` download.
+dereferencing `^{}` for an annotated tag) rather than copying a SHA from a web page.
+The forward-version guard uses the lockfile-pinned `semver` devDependency.
 
 ## Pull requests
 
