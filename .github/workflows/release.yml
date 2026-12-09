@@ -79,7 +79,7 @@ jobs:
       # OIDC exchange, and the publish fails as an unauthenticated write — reported as
       # E404, because the registry will not disclose whether a package exists to a caller
       # lacking rights. That is exactly how the v1.1.0-rc.1 release failed.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
