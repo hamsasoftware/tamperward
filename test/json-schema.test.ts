@@ -209,6 +209,8 @@ function writeVerifierPolicy(cwd: string, backend: 'local' | 'container' = 'loca
 function healthyDoctorRepo(): string {
   const cwd = repo(true);
   writeVerifierPolicy(cwd, 'container');
+  mkdirSync(join(cwd, '.github'), { recursive: true });
+  writeFileSync(join(cwd, '.github', 'CODEOWNERS'), '* @fixture-maintainer\n');
   capture(() => runInit({ cwd, forceWorkflow: true }));
 
   const log = defaultEventLog(cwd);

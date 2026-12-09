@@ -847,6 +847,8 @@ export function diagnose(opts: DoctorOpts = {}): DoctorOutcome {
     detail: `${verifyJobCount} verify job(s); trusted budget ${policy.verify.budget}s/stage requires >=${requiredMinutes}m outer timeout`,
   });
   if (github) {
+    const owners = checks.find((check) => check.id === 'codeowners');
+    if (owners?.state === 'WARN') owners.state = 'BROKEN';
     checks.push({
       id: 'github-authority',
       state: 'OK',
@@ -868,10 +870,10 @@ export function diagnose(opts: DoctorOpts = {}): DoctorOutcome {
     );
   }
   const broken = checks.some((x) => x.state === 'BROKEN' && x.id !== 'platform');
-  const authoritative = !broken && checks.find((x) => x.id === 'codeowners')?.state === 'OK';
+  const authoritative = !checks.some((x) => x.state === 'BROKEN');
   // An explicit workflow scopes the exit status to the CI verifier preflight.
   const brokenWorkflow = checks.some((x) => x.state === 'BROKEN' && ['policy', 'ci-verifier', 'verifier'].includes(x.id));
-  const failedPosture = opts.github ? !authoritative : opts.workflow ? brokenWorkflow : broken;
+  const failedPosture = opts.github ? broken : opts.workflow ? brokenWorkflow : broken;
   return {
     code: failedPosture ? 2 : 0,
     authoritative,

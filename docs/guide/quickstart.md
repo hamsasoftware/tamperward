@@ -40,7 +40,16 @@ tamperward: 1 blocking
     evidence  it.skip('rejects an expired token', () => {})
 ```
 
-Snapshot rewrites and weakened assertions generate warnings by default.
+Snapshot rewrites and weakened assertions generate warnings by default. An
+assertion change can produce this output:
+
+```text
+  warn   assertion-weakening  test/math.test.ts
+    Assertion weakened in test "returns 42": toEqual was replaced by weaker
+    toBeDefined on the same subject.
+    evidence  expect(42).toEqual(42) -> expect(42).toBeDefined()
+```
+
 A blocking staged finding exits 1. Pristine verification can also detect a
 masked failure when the visible suite passes and the restored suite fails.
 
@@ -66,7 +75,9 @@ is configured.
 
 Onboarding shows `READY` when local setup is complete, `INCOMPLETE` when a setup
 step needs action, or `BLOCKED` when it identifies a broken check.
-`tamperward verify` runs the suite and reports its verdict.
+If GitHub fails a required authority check, onboarding reports
+`INCOMPLETE  Setup needs the action(s) above.` Fix the named GitHub setting and
+run doctor again. `tamperward verify` runs the suite and reports its verdict.
 
 ## How it works, briefly
 

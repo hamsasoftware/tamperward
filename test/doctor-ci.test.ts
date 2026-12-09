@@ -303,7 +303,7 @@ describe('doctor authority verdict completeness (#318 follow-up)', () => {
     }));
     expect(r.code).toBe(0);
     const doc = JSON.parse(r.out);
-    expect(doc.authoritative).toBe(true);
+    expect(doc.authoritative).toBe(process.platform === 'linux');
     expect(doc.checks).toEqual(expect.arrayContaining([
       expect.objectContaining({
         id: 'ci-wiring',
@@ -359,7 +359,7 @@ describe('doctor authority verdict completeness (#318 follow-up)', () => {
     const doc = JSON.parse(r.out);
     expect(doc).toMatchObject({
       command: 'doctor',
-      authoritative: true,
+      authoritative: process.platform === 'linux',
     });
     expect(doc.checks.filter((x: any) => x.state === 'BROKEN' && x.id !== 'platform')).toEqual([]);
   });
