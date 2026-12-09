@@ -7,14 +7,15 @@ diff or the command with certainty, it ships as `warn` until its precision is me
 no exceptions, however good the heuristic feels. A false-firing block rule is poison: it
 gets the whole gate switched off, and then nothing is protected.
 
-That is why `assertion-weakening` and `guard-removal` are still `warn`. They graduate on a
-number from a negatives corpus (SPEC §7.A), not on taste.
+`assertion-weakening` ships as `warn`. A detector needs measured precision on a negatives
+corpus before it graduates (SPEC §7.A). The `guard-removal` rule is reserved for future
+implementation.
 
 ## Getting set up
 
 ```bash
-npm install
-npm test          # vitest — 4,300+ tests (Node 20.19 or newer)
+npm ci
+npm test          # Vitest, on Node 20.19 or newer
 npm run typecheck
 npm run build     # bundles the CLI to dist/cli/index.js
 ```
@@ -155,27 +156,25 @@ tree; a squash merge has a new commit identity. The bump guard identifies the pe
 version-changing main commit and does not establish equality with the earlier PR
 artifact.
 
-Before publishing, the release job binds source, schemas, root build configuration,
-package manifests and published documents to `GITHUB_SHA`, builds explicitly, and packs
-once with lifecycle scripts disabled. The release job obtains the exact merged PR's
-head from GitHub, fetches its pull-request ref and compares those reviewed inputs with
-the final release commit. Only package/lock root version fields may differ; source,
-dependency, schema and build/workflow changes fail closed. Missing or ambiguous merged
-PR identity also stops publication. This uses read-only pull-request access.
-Input snapshots reject Git symlinks and submodules and retain regular `100644`/`100755`
-modes. Reviewed, release and working-checkout modes must agree, and a separate mode
-digest in the artifact receipt prevents an executable-mode change before publication.
-Captured bytes must match their Git blob object identity; lossy decoding stops verification.
-It installs that tarball offline with the
-lockfile's dependency graph, checks the installed files and every schema major, and
-invokes the installed CLI against its shipped JSON schema. The publish step rechecks
-the input digest and tarball SHA-256 and publishes that same file with scripts disabled.
-Before announcing a fresh release, the job downloads the new dist-tag from npm and
-compares the downloaded tarball's SHA-256 with the release receipt. It allows up to
-seven minutes for npm's public cache to refresh. A recovery run checks the exact
-published version before creating any missing tag or GitHub release.
-This verifies the final release package against its release commit; it does not compare
-the package with a retained artifact from the earlier PR run.
+1. **Prepare** runs with read-only access. It binds the source, schemas, build configuration,
+   manifests and published documents to the release commit. It fetches the merged PR's exact
+   head and compares the input bytes and file modes. Only the root version metadata in the
+   manifests may differ. Missing PR identity, unreadable inputs and changes outside that
+   allowance stop preparation. The job builds, packs once with lifecycle scripts disabled,
+   installs the tarball offline from the lockfile, and checks the package tree, schemas and
+   installed CLI. It uploads the verified tarball and a receipt with the input and tarball
+   digests.
+2. **Publish** receives npm's short-lived trusted publishing credential. It downloads the
+   verified artifact, checks the input bytes and modes against a clean checkout, and checks
+   the tarball's SHA-256. It publishes that file with lifecycle scripts disabled.
+3. **Verify download** checks the public tarball from npm. For a fresh release it reads
+   the dist-tag and compares the tarball's SHA-256 with the receipt. It allows up to seven
+   minutes for the public cache to refresh. A recovery run checks the exact published version.
+4. **Record** has GitHub write access to create any missing tag and release after the public
+   download check succeeds. It also checks the schema URLs against the shipped schema files.
+
+The receipt binds the tarball to the release commit and the reviewed source inputs. The
+earlier PR checks run against GitHub's synthetic merge tree.
 
 Every release with a behaviour change gets a `CHANGELOG.md` entry naming what it closes.
 Security advisories reference versions, so "which release fixed that bypass" must be
@@ -216,9 +215,9 @@ The forward-version guard uses the lockfile-pinned `semver` devDependency.
 ## Pull requests
 
 - Branch, then open a PR. `main` is protected; CI must be green.
-- **Changing a protected asset will block your own PR.** That is working as intended.
-  A reviewed, legitimate change is cleared by a maintainer applying a
-  `tamperward:allow:<rule>` label — never by weakening the policy to get past the gate.
+- A protected change that triggers a blocking finding needs a maintainer's review.
+  For an intentional change, the maintainer can apply the [head-bound sign-off
+  label](./docs/reference/cli.md#sign-off-labels-signoff-label) for the specific finding.
 - **Changing the shipped surface without a version bump fails the `gate`** — `src/`,
   `schemas/`, `LICENSE`, `NOTICE`, or a published `package.json` field such as a runtime
   dependency range. Bump and date a changelog entry, or ask a maintainer for the
@@ -228,6 +227,19 @@ The forward-version guard uses the lockfile-pinned `semver` devDependency.
   another open PR owns — merge that PR first and bring `main` in.
 - Keep the diff to what the change needs. The detectors are the security boundary; a
   drive-by refactor in `src/detectors/` costs more review than it saves.
+
+### Repository review settings
+
+The [main branch ruleset](https://github.com/hamsasoftware/tamperward/rules/21595871)
+directly requires the 13 [check contexts](./src/github-authority.ts) from GitHub Actions.
+The aggregate `gate` check also requires the performance smoke jobs to pass. The ruleset
+dismisses approvals after a new push and has an empty bypass list.
+
+`CODEOWNERS` routes reviews of gate-critical changes. A second independent Code Owner
+with write access is still needed before GitHub can enforce their approval on this
+repository. For now, review of these changes is a maintainer responsibility. The
+[production deployment guide](./README.md#production-deployment) describes the controls
+to require for authoritative enforcement.
 - **No Claude session links, and no agent attribution, on any public surface** —
   CLAUDE.md's standing rule. Two layers enforce it, and only one is mechanical.
   **Mechanically**, the required `gate` check screens the surfaces a `pull_request`

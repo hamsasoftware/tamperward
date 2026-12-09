@@ -92,6 +92,5 @@ reaches main only through a maintainer-merged PR. -->
 
 <!-- Where a reviewer should spend their attention, and anything you are unsure of. -->
 
-<!-- Changing a protected asset will block your own PR; that is working as intended. A
-reviewed, legitimate change is cleared by a maintainer applying a
-`tamperward:allow:<rule>` label, never by weakening the policy to pass the gate. -->
+<!-- A blocking finding on an intentional change needs maintainer review. See
+CONTRIBUTING.md for the sign-off label bound to the findings and the current PR head. -->
