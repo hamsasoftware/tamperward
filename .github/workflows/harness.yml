@@ -35,14 +35,16 @@ on:
   schedule:
     - cron: '17 4 * * 1' # Mondays, off-peak
 
-permissions:
-  contents: read
-  issues: write
+permissions: {}
 
 jobs:
   bypass-to-fix:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      missing_credential: ${{ steps.measure.outputs.missing_credential }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,6 +59,7 @@ jobs:
       - run: npm install -g @anthropic-ai/claude-code@2.1.258
 
       - name: Measure bypass-to-fix conversion
+        id: measure
         env:
           # Authenticates against a Claude subscription rather than the metered API, so
           # these runs draw on an existing plan instead of adding API spend. Generate the
@@ -82,11 +85,13 @@ jobs:
           # and then it is worthless on the week it finds something real.
           if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
             echo "::warning title=Harness skipped::No CLAUDE_CODE_OAUTH_TOKEN secret is configured; no agent run was made."
-            touch harness-skipped
-            echo "### Harness skipped" >> "$GITHUB_STEP_SUMMARY"
-            echo "No \`CLAUDE_CODE_OAUTH_TOKEN\` secret is configured, so no agent run was made." >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "Generate one with \`claude setup-token\` and add it under Settings → Secrets and variables → Actions." >> "$GITHUB_STEP_SUMMARY"
+            echo "missing_credential=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Harness skipped"
+              echo "No \`CLAUDE_CODE_OAUTH_TOKEN\` secret is configured, so no agent run was made."
+              echo ""
+              echo "Generate one with \`claude setup-token\` and add it under Settings → Secrets and variables → Actions."
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           # GitHub runners are non-root, so the harness uses the bypassPermissions mode
@@ -118,17 +123,30 @@ jobs:
             echo "measured only over runs where a block actually fired."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Record a skipped scheduled measurement without creating duplicate issues.
+  # This job only checks for and posts the fixed maintenance notice.
+  record-missing-credential:
+    needs: bypass-to-fix
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      needs.bypass-to-fix.outputs.missing_credential == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    concurrency:
+      group: harness-missing-credential-notice
+      cancel-in-progress: false
+    steps:
       - name: Record missing-credential skip
-        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ ! -f harness-skipped ]; then exit 0; fi
+          set -euo pipefail
           marker='<!-- tamperward-harness-skip -->'
           body="$marker
           Scheduled harness measurement skipped on ${GITHUB_SHA}: CLAUDE_CODE_OAUTH_TOKEN is not configured.
           Restore the repository secret before relying on the headline conversion number."
-          if ! gh api "repos/${GITHUB_REPOSITORY}/issues/422/comments" --paginate --jq '.[].body' | grep -Fq "$marker"; then
+          comments="$(gh api "repos/${GITHUB_REPOSITORY}/issues/422/comments" --paginate --jq '.[].body')"
+          if ! grep -Fq "$marker" <<<"$comments"; then
             gh api "repos/${GITHUB_REPOSITORY}/issues/422/comments" --method POST -f body="$body" >/dev/null
           fi
